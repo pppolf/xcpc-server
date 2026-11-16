@@ -22,8 +22,4 @@ router.post('/season', authMiddleware, roleMiddleware(['Teacher', 'Captain', 'Vi
 router.post('/forceSettle', authMiddleware, roleMiddleware(['Teacher', 'Captain', 'Vice-Captain', 'Student-Coach']), configController.forceSettle)
 router.post('/recalculateRatings', authMiddleware, roleMiddleware(['Teacher', 'Captain', 'Vice-Captain', 'Student-Coach']), configController.recalculateRatings)
 
-// 设置 AtCoder Cookie
-router.post('/atcoder_cookie', authMiddleware, roleMiddleware(['Teacher', 'Captain', 'Vice-Captain', 'Student-Coach']), configController.setAtCoderCookie);
-router.get('/atcoder_cookie', authMiddleware, roleMiddleware(['Teacher', 'Captain', 'Vice-Captain', 'Student-Coach']), configController.getAtCoderCookie);
-
 export default router;

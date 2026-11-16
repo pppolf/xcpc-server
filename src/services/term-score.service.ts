@@ -1,17 +1,18 @@
-import { Types } from 'mongoose';
 import GlobalSetting from '../models/global-setting.model';
-import Submission from '../models/submission.model';
 import TermScoreReview from '../models/term-score-review.model';
 import Training from '../models/training.model';
+import { getTrackerApiKey, readAssociationTracker, trackerUserId, websiteTrackerPlatform } from './association-tracker.service';
 import { buildTrainingTermFilter, getTermCatalog, TermError, type TrainingTerm } from './term.service';
 import {
   eventEnded, eventInfo, eventStarted, fallbackAssessment, getAssessmentScores, getTrainingScore, indexRows,
-  PRACTICE_PLATFORMS, PRACTICE_TARGET, SCORE_WEIGHTS, totalScore,
+  PRACTICE_PLATFORMS, PRACTICE_TARGET, SCORE_WEIGHTS, scoreIsCount, totalScore,
   type ItemReview, type PracticePlatform, type ScoreEvent, type ScoreMember,
 } from '../utils/term-score';
 
 const assessmentKey = (termId: string) => `TERM_SCORE_ASSESSMENT:${termId}`;
 const shanghaiDay = (date: string) => new Date(`${date}T00:00:00+08:00`);
+const TRACKER_BATCH_SIZE = 100;
+type PracticeCounts = Partial<Record<PracticePlatform, number>>;
 
 export const selectScoreTerm = async (termId: unknown) => {
   const { terms } = await getTermCatalog();
@@ -34,51 +35,52 @@ export const setMainAssessment = async (termId: string, eventId: string) => {
     { $set: { value: eventId }, $setOnInsert: { description: '学期成绩统一考核赛' } }, { upsert: true });
 };
 
-const loadPractice = async (members: ScoreMember[], term: TrainingTerm, now: number) => {
-  const result = new Map<string, Partial<Record<PracticePlatform, number>>>();
-  if (!members.length) return result;
+const loadPractice = async (websiteIds: string[], term: TrainingTerm, now: number) => {
+  const result = new Map<string, PracticeCounts>();
+  if (!websiteIds.length) return result;
   const start = shanghaiDay(term.startTime);
   const next = term.nextStartTime ? shanghaiDay(term.nextStartTime).getTime() : now;
   const end = new Date(Math.min(now, next));
-  if (end <= start) return result;
-  const membersById = new Map(members.map(member => [String(member._id), member]));
-  // Submission is unique by member, platform and problem ID, with the earliest known AC.
-  const grouped = await Submission.aggregate<{
-    _id: { userId: Types.ObjectId; platform: PracticePlatform; sourceAccount?: string };
-    count: number;
-  }>([
-    { $match: {
-      userId: { $in: [...membersById.keys()].map(id => new Types.ObjectId(id)) },
-      platform: { $in: PRACTICE_PLATFORMS },
-      solveTime: { $gte: start, $lt: end },
-    } },
-    { $group: {
-      _id: { userId: '$userId', platform: '$platform', sourceAccount: '$sourceAccount' },
-      count: { $sum: 1 },
-    } },
-  ]);
-  for (const { _id: { userId, platform, sourceAccount }, count } of grouped) {
-    const id = String(userId);
-    if (platform === 'CWNUOJ') {
-      const uid = membersById.get(id)?.ojInfo?.cwnuoj?.trim();
-      if (!uid || sourceAccount !== uid) continue;
+  if (end <= start) {
+    for (const id of websiteIds) result.set(id, {});
+    return result;
+  }
+  let apiKey;
+  try {
+    apiKey = await getTrackerApiKey();
+  } catch {
+    return result;
+  }
+  for (let offset = 0; offset < websiteIds.length; offset += TRACKER_BATCH_SIZE) {
+    const userIds = websiteIds.slice(offset, offset + TRACKER_BATCH_SIZE);
+    let data;
+    try {
+      data = await readAssociationTracker('/practice-counts', apiKey, {
+        userIds, startAt: start.toISOString(), endAt: end.toISOString(),
+      });
+    } catch {
+      continue;
     }
-    const counts = result.get(id) || {};
-    counts[platform] = (counts[platform] || 0) + count;
-    result.set(id, counts);
+    for (const id of userIds) {
+      const counts = data.byUser?.[id];
+      if (!counts || typeof counts !== 'object' || Array.isArray(counts)) continue;
+      const entries = PRACTICE_PLATFORMS.map(platform => [platform, counts[websiteTrackerPlatform(platform)] ?? 0] as const);
+      if (entries.every(([, count]) => scoreIsCount(count))) result.set(id, Object.fromEntries(entries));
+    }
   }
   return result;
 };
 
 export const loadTermScores = async (term: TrainingTerm, terms: TrainingTerm[], members: ScoreMember[]) => {
   const now = Date.now();
+  const websiteIds = [...new Set(members.map(trackerUserId).filter((id): id is string => id !== null))];
   const [events, selected, reviewRows, practiceCounts] = await Promise.all([
     Training.find(scoreTermFilter(term, terms))
       .select('title startTime duration type platform problemCount targetCount targetCountFirst targetCountSecond problemSetterIds ranklist associationBoardFrozen associationBoardType vpFrozen')
       .sort({ startTime: 1, _id: 1 }).lean(),
     GlobalSetting.findOne({ key: assessmentKey(term._id) }).select('value').lean(),
     TermScoreReview.find({ termId: term._id }).lean(),
-    loadPractice(members, term, now),
+    loadPractice(websiteIds, term, now),
   ]);
   const candidates = events.filter(event => event.type === 'ASSESSMENT');
   const main = candidates.find(event => String(event._id) === selected?.value) ?? candidates[0];
@@ -110,27 +112,30 @@ export const loadTermScores = async (term: TrainingTerm, terms: TrainingTerm[], 
     const trainingAverage = scored.length
       ? scored.reduce((sum, score) => sum + score, 0) / scored.length : null;
     const trainingPoints = trainingAverage === null ? null : trainingAverage * SCORE_WEIGHTS.training / 100;
+    const websiteId = trackerUserId(member);
+    const counts = websiteId ? practiceCounts.get(websiteId) : undefined;
+    const sourceStatus = !websiteId ? 'unlinked' : counts ? 'available' : 'unavailable';
     const byPlatform = PRACTICE_PLATFORMS.map(platform => ({
-      platform, count: practiceCounts.get(id)?.[platform] ?? 0,
+      platform, count: counts ? counts[platform] ?? 0 : null,
     }));
-    const syncedCount = byPlatform.reduce((sum, entry) => sum + entry.count, 0);
+    const syncedCount = counts ? byPlatform.reduce((sum, entry) => sum + (entry.count ?? 0), 0) : null;
     const practiceReview = reviews.get('practice')?.get(id) ?? null;
     const effectiveCount = practiceReview?.status === 'invalidated' ? 0 : practiceReview?.solved ?? syncedCount;
-    const practicePoints = Math.min(effectiveCount / PRACTICE_TARGET, 1) * SCORE_WEIGHTS.practice;
+    const practicePoints = effectiveCount === null ? null : Math.min(effectiveCount / PRACTICE_TARGET, 1) * SCORE_WEIGHTS.practice;
     const assessmentItem = assessment?.scores.get(id) ?? fallbackAssessment(mainStarted, assessmentHint);
     const assessmentPoints = assessmentItem.points === null
       ? null : assessmentItem.points * SCORE_WEIGHTS.assessment / 100;
-    const totalMax = SCORE_WEIGHTS.practice +
+    const totalMax = (practicePoints === null ? 0 : SCORE_WEIGHTS.practice) +
       (trainingPoints === null ? 0 : SCORE_WEIGHTS.training) +
       (assessmentPoints === null ? 0 : SCORE_WEIGHTS.assessment);
-    const total = totalScore(trainingPoints ?? 0, practicePoints, assessmentPoints ?? 0);
+    const total = totalScore(trainingPoints ?? 0, practicePoints ?? 0, assessmentPoints ?? 0);
     const provisional = termOpen || eventsUpdating || totalMax < 100 || pending > 0 ||
       Boolean(assessment?.awaitingSync);
     return {
       member: { id, realName: member.realName, studentId: member.studentId, team: member.trainingTeam },
       total, totalMax, provisional,
       training: { points: trainingPoints, average: trainingAverage, counted: scored.length, pending, items: trainingItems },
-      practice: { points: practicePoints, effectiveCount, syncedCount, byPlatform, review: practiceReview },
+      practice: { points: practicePoints, effectiveCount, syncedCount, byPlatform, review: practiceReview, sourceStatus },
       assessment: {
         ...assessmentItem, points: assessmentPoints, rawPoints: assessmentItem.points,
         event: mainInfo, participants: assessment?.participants ?? 0,
@@ -146,7 +151,8 @@ export type TermScoreDetail = Awaited<ReturnType<typeof loadTermScores>>['detail
 export const rankTermScores = (details: TermScoreDetail[]) => {
   const rows = details.map(({ member, total, totalMax, provisional, training, practice, assessment }) => ({
     member, total, totalMax, provisional, trainingPoints: training.points, practicePoints: practice.points,
-    practiceCount: practice.effectiveCount, assessmentPoints: assessment.points, assessmentRank: assessment.rank,
+    practiceCount: practice.effectiveCount, practiceSourceStatus: practice.sourceStatus,
+    assessmentPoints: assessment.points, assessmentRank: assessment.rank,
   }));
   rows.sort((left, right) => right.total - left.total ||
     left.member.studentId.localeCompare(right.member.studentId));

@@ -12,7 +12,7 @@ import { fail, success } from '../utils/response';
 
 const router = Router();
 const adminRoles = ['Teacher', 'Captain', 'Vice-Captain', 'Student-Coach'];
-const memberFields = 'realName studentId trainingTeam ojInfo.cwnuoj username role status';
+const memberFields = 'realName studentId trainingTeam associationIdentity username role status';
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
 const activeMembers = { status: 'Active', role: { $ne: 'Teacher' } };
 

@@ -1,5 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const axios = require('axios');
+const { Types } = require('mongoose');
+const Training = require('../src/models/training.model').default;
+const GlobalSetting = require('../src/models/global-setting.model').default;
+const Review = require('../src/models/term-score-review.model').default;
 const {
   assessmentPoints, getAssessmentScores, getTrainingScore, indexRows, PRACTICE_TARGET, totalScore,
 } = require('../src/utils/term-score');
@@ -7,6 +12,13 @@ const { loadTermScores, rankTermScores } = require('../src/services/term-score.s
 
 const now = Date.parse('2026-10-15T12:00:00Z');
 const member = { _id: 'one', realName: '队员', studentId: '001', trainingTeam: 'Second' };
+const websiteUserId = '123';
+const trackerApiKey = 'test-tracker-read-only-key';
+const term = { _id: new Types.ObjectId().toString(), startTime: '2026-09-01', termName: '2026-2027-1' };
+const linkedMember = {
+  ...member, _id: new Types.ObjectId(), trainingTeam: 'First',
+  associationIdentity: { userId: websiteUserId, studentId: member.studentId },
+};
 const contest = {
   _id: 'contest', title: '月赛', startTime: new Date('2026-10-15T08:00:00Z'),
   duration: 7200, platform: 'VJUDGE', problemCount: 8,
@@ -18,6 +30,18 @@ const contest = {
 };
 const trainingScore = (event, review = null) =>
   getTrainingScore(event, indexRows(event), member, review, now);
+
+const mockScoreData = (t, events = [], reviews = []) => {
+  t.mock.method(Training, 'find', () => ({ select: () => ({ sort: () => ({ lean: async () => events }) }) }));
+  t.mock.method(GlobalSetting, 'findOne', ({ key }) => ({
+    select: () => ({ lean: async () => null }),
+    lean: async () => {
+      assert.equal(key, 'CWNUPAA_CP_TRACKER_API_KEY');
+      return { value: trackerApiKey };
+    },
+  }));
+  t.mock.method(Review, 'find', () => ({ lean: async () => reviews }));
+};
 
 test('training uses the recorded tier and synchronized passes, capped at 100', () => {
   const result = trainingScore(contest);
@@ -101,7 +125,6 @@ test('rank table sorts current points and shares tied ranks', () => {
 });
 
 test('NowCoder stores contest ACs separately while training uses synchronized passes', async t => {
-  const axios = require('axios');
   const User = require('../src/models/user.model').default;
   const { parseAndSyncNowCoderRank } = require('../src/utils/nowcoder-training');
   t.mock.method(User, 'find', async () => [{ ...member, ojInfo: { nc: '42' } }]);
@@ -123,13 +146,7 @@ test('NowCoder stores contest ACs separately while training uses synchronized pa
 });
 
 test('available scores are totaled immediately, with future trainings and the future assessment excluded', async t => {
-  const { Types } = require('mongoose');
-  const Training = require('../src/models/training.model').default;
-  const GlobalSetting = require('../src/models/global-setting.model').default;
-  const Review = require('../src/models/term-score-review.model').default;
-  const Submission = require('../src/models/submission.model').default;
-  const term = { _id: new Types.ObjectId().toString(), startTime: '2026-09-01', termName: '2026-2027-1' };
-  const user = { ...member, _id: new Types.ObjectId(), trainingTeam: 'First' };
+  const user = linkedMember;
   let clock = now;
   t.mock.method(Date, 'now', () => clock);
   const event = {
@@ -144,12 +161,10 @@ test('available scores are totaled immediately, with future trainings and the fu
   const upcoming = { ...event, _id: 'upcoming', startTime: new Date(now + 7200000), ranklist: [
     { userId: user._id, solved: 4, syncStatus: 'synced' },
   ] };
-  t.mock.method(Training, 'find', () => ({ select: () => ({ sort: () => ({
-    lean: async () => [event, { ...event, _id: 'no-data', ranklist: [] }, assessment, upcoming],
-  }) }) }));
-  t.mock.method(GlobalSetting, 'findOne', () => ({ select: () => ({ lean: async () => null }) }));
-  t.mock.method(Review, 'find', () => ({ lean: async () => [] }));
-  t.mock.method(Submission, 'aggregate', async () => [{ _id: { userId: user._id, platform: 'CodeForces' }, count: 75 }]);
+  mockScoreData(t, [event, { ...event, _id: 'no-data', ranklist: [] }, assessment, upcoming]);
+  const request = t.mock.method(axios, 'post', async () => ({
+    data: { code: 200, data: { byUser: { [websiteUserId]: { CodeForces: 70, CWNU: 5 } } } },
+  }));
 
   const before = (await loadTermScores(term, [term], [user])).details[0];
   assert.equal(before.training.points, 12);
@@ -158,6 +173,9 @@ test('available scores are totaled immediately, with future trainings and the fu
   assert.equal(before.training.items[2].status, 'upcoming');
   assert.equal(before.assessment.status, 'upcoming');
   assert.equal(before.assessment.points, null);
+  assert.equal(before.practice.sourceStatus, 'available');
+  assert.equal(before.practice.syncedCount, 75);
+  assert.equal(before.practice.byPlatform.find(entry => entry.platform === 'CWNUOJ').count, 5);
   assert.equal(before.total, 20);
   assert.equal(before.totalMax, 40);
 
@@ -167,4 +185,56 @@ test('available scores are totaled immediately, with future trainings and the fu
   assert.equal(live.total, 80);
   assert.equal(live.totalMax, 100);
   assert.equal(live.provisional, true);
+
+  const [firstRequest] = request.mock.calls;
+  assert.equal(firstRequest.arguments[0], 'https://www.cwnupaa.com/api/external/tracker/practice-counts');
+  assert.deepEqual(firstRequest.arguments[1], {
+    userIds: [websiteUserId], startAt: '2026-08-31T16:00:00.000Z', endAt: '2026-10-15T12:00:00.000Z',
+  });
+  assert.equal(firstRequest.arguments[2].headers['X-API-Key'], trackerApiKey);
+  assert.equal(firstRequest.arguments[2].maxRedirects, 0);
+});
+
+test('unavailable and stale bindings do not count as zero practice scores', async t => {
+  t.mock.method(Date, 'now', () => now);
+  mockScoreData(t);
+  const request = t.mock.method(axios, 'post', async () => {
+    throw new Error('association Tracker unavailable');
+  });
+  const staleMember = { ...linkedMember, _id: new Types.ObjectId(), studentId: '002' };
+  const { details: [linked, stale] } = await loadTermScores(term, [term], [linkedMember, staleMember]);
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(request.mock.calls[0].arguments[1].userIds, [websiteUserId]);
+  for (const [detail, status] of [[linked, 'unavailable'], [stale, 'unlinked']]) {
+    assert.equal(detail.practice.sourceStatus, status);
+    assert.equal(detail.practice.syncedCount, null);
+    assert.equal(detail.practice.effectiveCount, null);
+    assert.equal(detail.practice.points, null);
+    assert.equal(detail.provisional, true);
+  }
+});
+
+test('a closed term batches linked members and distinguishes a recorded zero from a missing account', async t => {
+  t.mock.method(Date, 'now', () => now);
+  const missing = {
+    ...linkedMember, _id: new Types.ObjectId(), studentId: '002',
+    associationIdentity: { userId: '456', studentId: '002' },
+  };
+  mockScoreData(t, [], [{ userId: missing._id, itemId: 'practice', status: 'scored', solved: 75 }]);
+  const request = t.mock.method(axios, 'post', async () => ({
+    data: { code: 200, data: { byUser: { [websiteUserId]: {} } } },
+  }));
+  const closedTerm = { ...term, nextStartTime: '2026-10-01' };
+  const { details: [zero, manuallyReviewed] } = await loadTermScores(closedTerm, [closedTerm], [linkedMember, missing]);
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(request.mock.calls[0].arguments[1], {
+    userIds: [websiteUserId, '456'], startAt: '2026-08-31T16:00:00.000Z', endAt: '2026-09-30T16:00:00.000Z',
+  });
+  assert.equal(zero.practice.sourceStatus, 'available');
+  assert.equal(zero.practice.syncedCount, 0);
+  assert.equal(zero.practice.points, 0);
+  assert.equal(manuallyReviewed.practice.sourceStatus, 'unavailable');
+  assert.equal(manuallyReviewed.practice.syncedCount, null);
+  assert.equal(manuallyReviewed.practice.effectiveCount, 75);
+  assert.equal(manuallyReviewed.practice.points, 8);
 });

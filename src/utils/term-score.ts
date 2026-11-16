@@ -15,7 +15,7 @@ export interface ScoreMember {
   realName: string;
   studentId: string;
   trainingTeam: string;
-  ojInfo?: { cwnuoj?: string };
+  associationIdentity?: { userId: string; studentId: string };
 }
 
 interface ResultRow {

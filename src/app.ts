@@ -17,7 +17,6 @@ import commonRoutes from './routes/common.routes';
 import notificationRoutes from './routes/notification.routes';
 import dashboardRoutes from './routes/dashboard.routes';
 import trainingRoutes from './routes/training.routes';
-import submissionRoutes from './routes/submission.routes';
 import statsRoutes from './routes/stats.routes';
 import retirementRoutes from './routes/retirement.routes';
 import termScoreRoutes from './routes/term-score.routes';
@@ -51,7 +50,6 @@ app.use('/common', commonRoutes);
 app.use('/notifications', notificationRoutes);
 app.use('/dashboard', dashboardRoutes);
 app.use('/training', trainingRoutes);
-app.use('/submissions', submissionRoutes);
 app.use('/stats', statsRoutes)
 app.use('/retirements', retirementRoutes);
 app.use('/scores', termScoreRoutes);

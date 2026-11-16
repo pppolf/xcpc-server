@@ -10,13 +10,22 @@ import { getIntegrationKey } from '../services/integration-keys.service';
 
 export const getIntegrationKeys = async (_req: Request, res: Response) => {
   try {
-    const [association, vp] = await Promise.all([getIntegrationKey('CWNUPAA_APP_KEY'), getIntegrationKey('VP_HISTORY_API_KEY')]);
-    success(res, { associationConfigured: Boolean(association), vpHistoryConfigured: Boolean(vp) });
+    const [association, vp, tracker] = await Promise.all([
+      getIntegrationKey('CWNUPAA_APP_KEY'),
+      getIntegrationKey('VP_HISTORY_API_KEY'),
+      getIntegrationKey('CWNUPAA_CP_TRACKER_API_KEY'),
+    ]);
+    success(res, {
+      associationConfigured: Boolean(association),
+      vpHistoryConfigured: Boolean(vp),
+      cpTrackerConfigured: Boolean(tracker),
+    });
   } catch { fail(res, '数据接入配置暂时无法读取', 500, 500); }
 };
 export const setIntegrationKey = async (req: Request, res: Response) => {
   const keyName = req.body?.service === 'association' ? 'CWNUPAA_APP_KEY'
-    : req.body?.service === 'vp-history' ? 'VP_HISTORY_API_KEY' : '';
+    : req.body?.service === 'vp-history' ? 'VP_HISTORY_API_KEY'
+    : req.body?.service === 'cp-tracker' ? 'CWNUPAA_CP_TRACKER_API_KEY' : '';
   if (!keyName) return fail(res, '请选择有效的数据接入服务', 400, 400);
   const key = req.body?.apiKey;
   if (typeof key !== 'string' || key.trim().length < 20 || key.length > 512 || /\s/.test(key.trim())) {
@@ -66,29 +75,6 @@ export const setSeason = async (req: Request, res: Response) => {
     fail(res, error.message || '赛季切换失败', 500);
   }
 };
-
-// 设置 AtCoder Cookie
-export const setAtCoderCookie = async (req: Request, res: Response) => {
-  const { cookieValue } = req.body
-  if (!cookieValue) {
-    return fail(res, 'Cookie value is required', 400);
-  }
-  await GlobalSetting.findOneAndUpdate(
-    { key: 'atcoder_cookie' },
-    { 
-      value: cookieValue,
-      description: 'AtCoder Session Cookie (REVEL_SESSION)'
-    },
-    { upsert: true, new: true }
-  );
-
-  return success(res, null, 'AtCoder Cookie updated successfully!')
-}
-
-export const getAtCoderCookie = async (req: Request, res: Response) => {
-  const config = await GlobalSetting.findOne({ key: 'atcoder_cookie' });
-  return success(res, { configured: Boolean(config?.value) });
-}
 
 export const initSnapshots = async (req: Request, res: Response) => {
   const now = new Date();

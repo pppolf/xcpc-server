@@ -33,7 +33,6 @@ export interface IUser extends Document {
     vjudge: string;
   };
   problemNumber: number;
-  schoolOjTracker?: { accountId: string; lastSyncedAt: Date; solvedCount: number };
   rating: number;
   ratingInfo: {
     contest: number;          // 比赛分 (R_contest)
@@ -90,9 +89,6 @@ const UserSchema: Schema = new Schema(
       vjudge: { type: String, default: '' },
     },
     problemNumber: { type: Number, default: 0 },
-    schoolOjTracker: { type: new Schema({
-      accountId: String, lastSyncedAt: Date, solvedCount: Number,
-    }, { _id: false }), default: undefined },
     rating: { type: Number, default: 0, index: -1 },
     ratingInfo: {
       contest: { type: Number, default: 0 },

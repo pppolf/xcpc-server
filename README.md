@@ -105,7 +105,7 @@ Hydro 在比赛和练习提交后均更新此列表，因此包含赛中通过�
 | 字段 | 含义 | 用途 |
 | --- | --- | --- |
 | 用户 `_id` | 本系统的 MongoDB 用户 ID | 集训数据所属队员 |
-| `associationIdentity.userId` | 协会官网用户 ID | 关联官网外榜的 `itemId` / `memberIds` |
+| `associationIdentity.userId` | 协会官网用户 ID | 关联官网外榜、CP Tracker 等官网数据 |
 | `associationIdentity.account` | 认证返回的官网账号 | 账号展示，账号改名后重新登录更新 |
 | `ojInfo.cwnuoj` | 学校 OJ（`oj.cwnupaa.com`）数字用户 ID | 学校 OJ 题目与补题统计 |
 
@@ -182,18 +182,20 @@ AC 记为通过；计分题仅在取得有效满分时记为通过，部分分�
 首次发布后在生产配置所在目录运行 `node dist/scripts/sync-association-terms.js` 可实际导入官网学期；
 开发环境也提供 `npm run sync:association-terms`。该命令会写入当前配置的数据库，不能当作测试命令使用。
 
-## 学校 OJ CP Tracker
+## 协会官网 CP Tracker
 
-参照官网 `CrawlerLocalRunner.crawlCwnu`，通过固定域名下的 `/api/submissions/{UID}` 和 `/api/stats/{UID}`
-获取学校 OJ 已通过题目及总数，仅使用 `ojInfo.cwnuoj` 的数字 UID，与官网 ID 分开。
-逐题记录按学校 OJ 稳定的数字 `pid` 去重，保留自定义题号用于展示和搜索，采用最早 AC 的 `judgeAt`；题目难度依官网 Hydro 0–10 映射标准化。
-题目元数据缓存于 `data/cwnuoj-difficulty.json`，读取难度失败显示 N/A 或保留已知难度，不编造通过日期。
-接口失败、UID 不一致、结果不完整或声明的记录总数不匹配时不覆盖已有数据。
+在协会官网的 API Key 管理中创建已启用、具有「CP Tracker数据获取」权限的密钥，填入管理系统的
+「系统设置 → 数据接入与密钥 → 协会官网 CP Tracker API Key」。首次配置也可使用环境变量
+`CWNUPAA_CP_TRACKER_API_KEY`。密钥仅留在管理系统后端，通过 `X-API-Key` 请求协会官网。
 
-`POST /submissions/cwnuoj` 供登录用户同步自己的绑定账号，后台完成后通知；CP Tracker 的来源筛选、
-同步选项、热力图、趋势图和难度分布均包含 `CWNUOJ`。每天北京时间 00:00 自动同步已绑定队员；
-服务启动后后台补齐尚未同步或已过期的账号，同一用户的并发请求合并。学校 OJ 总题数继续参与原有每日全队统计。
-记录包含 `sourceAccount`，账号改绑后按当前 UID 展示，避免将旧账号记录混为当前账号成绩。
+队员使用协会官网账号登录管理系统后，系统使用已验证的 `associationIdentity.userId` 实时读取官网统计和已通过题目。
+普通队员查看本人数据，管理角色可切换队员。首次绑定或绑定失效后，请重新使用协会官网账号登录。
+平台账号绑定与刷题数据同步在协会官网的 CP Tracker 页面进行。
+
+管理后端通过官网 `/api/external/tracker` 读取概览、筛选分页的通过记录，以及学期刷题计分所需的批量平台计数。
+学期计数按北京时间学期起点至下一学期开始前的首次 AC 统计，当前学期只统计截至查询时刻的数据。
+官网未绑定或读取失败时，学期刷题分显示待确认，已保存的人工复核仍可用于计分。
+原本的本地逐题记录仍保存在数据库中。每日队伍刷题总数和月度 Rating 继续沿用各自的统计任务。
 
 ## VP System 训练历史
 
