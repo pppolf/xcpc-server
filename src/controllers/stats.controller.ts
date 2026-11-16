@@ -25,7 +25,8 @@ const difficultyBuckets = (values: unknown): values is number[] =>
 const targetWebsiteId = async (req: Request) => {
   const viewerId = req.user?.userId;
   if (!isId(viewerId)) throw new TrackerError('登录已过期，请重新登录', 401);
-  const target = req.query.userId ?? viewerId;
+  const requestedId = req.query.userId;
+  const target = requestedId === undefined || requestedId === '' ? viewerId : requestedId;
   if (!isId(target)) throw new TrackerError('队员 ID 不正确', 400);
   const targetId = target.toLowerCase();
   if (targetId !== viewerId.toLowerCase()) {

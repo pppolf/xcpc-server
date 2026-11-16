@@ -88,6 +88,33 @@ test('other-member reads require a current management role even if a token claim
   assert.equal(request.mock.callCount(), 0);
 });
 
+test('an empty member selector reads the signed-in member for charts and records', async t => {
+  mockSettings(t);
+  mockUsers(t, actor);
+  const chart = t.mock.method(axios, 'get', async () => ({ data: { code: 200, data: dashboard } }));
+  const records = t.mock.method(axios, 'post', async () => ({
+    data: { code: 200, data: { total: 0, records: [] } },
+  }));
+  for (const route of ['charts?period=7d&userId=', 'records?userId=']) {
+    const { status, body } = await requestStats(route);
+    assert.equal(status, 200);
+    assert.equal(body.data.profileUrl, `https://www.cwnupaa.com/profile/${websiteId}`);
+  }
+  assert.equal(chart.mock.callCount(), 1);
+  assert.equal(records.mock.callCount(), 1);
+});
+
+test('malformed and repeated member IDs are rejected before reading the website', async t => {
+  mockSettings(t);
+  const lookup = mockUsers(t, actor);
+  for (const selection of ['userId=invalid', 'userId=&userId=']) {
+    const { status, body } = await requestStats(`charts?${selection}`);
+    assert.equal(status, 400);
+    assert.equal(body.message, '队员 ID 不正确');
+  }
+  assert.equal(lookup.mock.callCount(), 0);
+});
+
 test('a stale website binding never reads data from the upstream account', async t => {
   mockSettings(t);
   mockUsers(t, { ...actor, studentId: '999' });
