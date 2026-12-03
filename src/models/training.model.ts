@@ -23,6 +23,7 @@ export interface ITraining extends Document {
   associationBoardScope?: 'team' | 'personal';
   associationBoardFrozen?: boolean;
   lastSyncedAt?: Date;
+  autoSyncDeadline?: Date | null;
   problemCount: number;
   targetCount: number;
   targetCountFirst?: number;
@@ -57,6 +58,7 @@ const TrainingSchema = new mongoose.Schema(
     associationBoardScope: { type: String, enum: ['team', 'personal'] },
     associationBoardFrozen: Boolean,
     lastSyncedAt: Date,
+    autoSyncDeadline: { type: Date, default: null },
 
     problemCount: { type: Number, required: true },
     targetCount: { type: Number, required: true },
@@ -97,7 +99,7 @@ const TrainingSchema = new mongoose.Schema(
       },
     ],
   },
-  { timestamps: true },
+  { timestamps: true, optimisticConcurrency: true },
 );
 
 export default mongoose.model<ITraining>('Training', TrainingSchema);

@@ -4,7 +4,7 @@ import { success, fail } from '../utils/response';
 import MonthlySnapshot from '../models/monthly-snapshot.model'
 import User from '../models/user.model';
 import * as ratingService from '../services/rating.service';
-import { archiveAndResetSeason } from '../services/rating.service';
+import { syncExternalRatings } from '../services/external-rating.service';
 import GlobalSetting from '../models/global-setting.model';
 import { getIntegrationKey } from '../services/integration-keys.service';
 
@@ -61,8 +61,7 @@ export const setSeason = async (req: Request, res: Response) => {
 
     console.warn(`[System] 正在将赛季从 ${oldSeason} 切换至 ${newSeason}...`);
 
-    // 传入 newSeason
-    await archiveAndResetSeason(oldSeason, newSeason);
+    await ratingService.archiveSeason(oldSeason);
     await ratingService.markContestRecordsArchivedBySeason(oldSeason);
 
     // 更新全局配置
@@ -106,9 +105,9 @@ export const forceSettle = async (req: Request, res: Response) => {
 
 export const recalculateRatings = async (_req: Request, res: Response) => {
   try {
-    const count = await ratingService.recalculateAllUserRatings();
-    success(res, { count }, 'Rating 重算成功');
-  } catch (error: any) {
-    fail(res, error.message || 'Rating 重算失败', 500);
+    const result = await syncExternalRatings();
+    success(res, result, result.failed ? '部分公开 Rating 暂未更新' : 'Rating 同步完成');
+  } catch {
+    fail(res, 'Rating 同步失败，请稍后重试', 500, 500);
   }
 };

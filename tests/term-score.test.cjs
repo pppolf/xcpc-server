@@ -127,7 +127,10 @@ test('rank table sorts current points and shares tied ranks', () => {
 test('NowCoder stores contest ACs separately while training uses synchronized passes', async t => {
   const User = require('../src/models/user.model').default;
   const { parseAndSyncNowCoderRank } = require('../src/utils/nowcoder-training');
-  t.mock.method(User, 'find', async () => [{ ...member, ojInfo: { nc: '42' } }]);
+  t.mock.method(User, 'find', async () => [{
+    ...member, ojInfo: { nc: '42' },
+    associationIdentity: { userId: '7', studentId: member.studentId }, associationOjSyncedUserId: '7',
+  }]);
   t.mock.method(axios, 'get', async () => ({
     data: { data: { rankData: [{ uid: 42, scoreList: [
       { score: 100, fullScore: 100 },

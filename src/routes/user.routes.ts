@@ -3,6 +3,9 @@ import * as userController from '../controllers/user.controller';
 import { authMiddleware, roleMiddleware } from '../middlewares/auth.middleware';
 import { uploadAvatar } from '../middlewares/upload.middleware';
 import { getAssociationHonors } from '../controllers/association-honors.controller';
+import { syncMyOjAccounts } from '../controllers/association-oj-bindings.controller';
+import { confirmMemberImport, downloadMemberTemplate, previewMemberImport } from '../controllers/member-workbook.controller';
+import { uploadImportWorkbook } from '../utils/import-workbook';
 
 const router = Router();
 
@@ -18,7 +21,11 @@ router.get('/', authMiddleware, userController.getUsers);
 router.post('/', authMiddleware, roleMiddleware(['Teacher', 'Captain','Vice-Captain', 'Student-Coach']), userController.createUser);
 
 // POST /users/batch - 批量导入
-router.post('/batch', authMiddleware, roleMiddleware(['Teacher', 'Captain', 'Vice-Captain', 'Student-Coach']), userController.batchImportUsers);
+const importManagers = roleMiddleware(['Teacher', 'Captain', 'Vice-Captain', 'Student-Coach']);
+router.post('/batch', authMiddleware, importManagers, userController.batchImportUsers);
+router.get('/batch/template', authMiddleware, importManagers, downloadMemberTemplate);
+router.post('/batch/preview', authMiddleware, importManagers, uploadImportWorkbook, previewMemberImport);
+router.post('/batch/import', authMiddleware, importManagers, uploadImportWorkbook, confirmMemberImport);
 
 // PUT /users/batch/team - 批量调整集训队分队
 router.put('/batch/team', authMiddleware, roleMiddleware(['Teacher', 'Captain', 'Vice-Captain', 'Student-Coach']), userController.batchUpdateTrainingTeam);
@@ -35,6 +42,8 @@ router.delete('/:studentId', authMiddleware, roleMiddleware(['Teacher', 'Captain
 
 // 获取个人信息 (必须加 authMiddleware)
 router.get('/profile', authMiddleware, userController.getUserProfile);
+router.post('/oj-bindings/sync', authMiddleware, syncMyOjAccounts);
+router.put('/oj-bindings/vjudge', authMiddleware, userController.updateVjudgeAccount);
 router.get('/:id/association-honors', authMiddleware, getAssociationHonors);
 
 // 根据id获取用户展示信息

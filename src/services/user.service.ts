@@ -25,13 +25,12 @@ const hashPassword = async (password: string) => {
   return await bcrypt.hash(password, salt);
 };
 
-// Member forms and imports cannot forge a verified association website binding.
+// Website bindings are written by the integration. VJudge has its own self-service endpoint.
+const protectedMemberFields = new Set(['rating', 'ratingInfo', 'associationIdentity', 'associationOjSyncedAt', 'associationOjSyncedUserId', 'ojInfo', '__proto__', 'constructor']);
 const memberFields = (input: Partial<IUser>): Partial<IUser> => {
-  const clean: Record<string, any> = {};
-  for (const [key, value] of Object.entries(input)) {
-    if (key !== 'associationIdentity' && !key.startsWith('$') && !key.includes('.')) clean[key] = value;
-  }
-  return clean;
+  return Object.fromEntries(Object.entries(input).filter(([key]) =>
+    !protectedMemberFields.has(key) && !key.startsWith('$') && !key.includes('.'),
+  ));
 };
 
 export const createUser = async (userData: IUser) => {
@@ -198,6 +197,10 @@ export const updateUser = async (id: string, updateData: Partial<IUser>) => {
   }
   return await User.findByIdAndUpdate(id, updateData, { new: true, runValidators: true }).select('-password');
 };
+
+export const updateVjudgeAccount = (id: string, vjudge: string) => User.findByIdAndUpdate(
+  id, { $set: { 'ojInfo.vjudge': vjudge } }, { new: true, runValidators: true },
+).select('ojInfo associationOjSyncedAt').lean();
 
 export const batchUpdateTrainingTeam = async (userIds: string[], trainingTeam: string) => {
   return await User.updateMany(

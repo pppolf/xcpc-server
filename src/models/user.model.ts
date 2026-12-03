@@ -24,6 +24,8 @@ export interface IUser extends Document {
     studentId: string;
     verifiedAt: Date;
   };
+  associationOjSyncedAt?: Date | null;
+  associationOjSyncedUserId?: string | null;
   ojInfo: {
     cf: string;
     at: string;
@@ -34,11 +36,13 @@ export interface IUser extends Document {
   };
   problemNumber: number;
   rating: number;
-  ratingInfo: {
-    contest: number;          // 比赛分 (R_contest)
-    problem: number;          // 刷题分 (R_problem)
-    legacy: number;           // 历史衰减分 (R_legacy)
-    activeCoefficient: number; // 当前活跃系数 (K_active)，前端展示给队员看
+  ratingInfo?: {
+    websiteId: string | null;
+    ojUid: string | null;
+    website: number | null;
+    cwnuoj: number | null;
+    syncedAt: Date | null;
+    checkedAt: Date;
   };
   ojStats: {
     codeforces: number;
@@ -80,6 +84,8 @@ const UserSchema: Schema = new Schema(
       }, { _id: false }),
       default: undefined,
     },
+    associationOjSyncedAt: Date,
+    associationOjSyncedUserId: String,
     ojInfo: {
       cf: { type: String, default: '' },
       at: { type: String, default: '' },
@@ -91,10 +97,11 @@ const UserSchema: Schema = new Schema(
     problemNumber: { type: Number, default: 0 },
     rating: { type: Number, default: 0, index: -1 },
     ratingInfo: {
-      contest: { type: Number, default: 0 },
-      problem: { type: Number, default: 0 },
-      legacy: { type: Number, default: 0 },
-      activeCoefficient: { type: Number, default: 1.0 } // 默认为 1.0
+      type: new Schema({
+        websiteId: String, ojUid: String, website: Number, cwnuoj: Number,
+        syncedAt: Date, checkedAt: Date,
+      }, { _id: false }),
+      default: undefined,
     },
     ojStats: {
       codeforces: { type: Number, default: 0 },

@@ -2,6 +2,7 @@ import axios from 'axios';
 import bcrypt from 'bcryptjs';
 import User from '../models/user.model';
 import { getIntegrationKey } from './integration-keys.service';
+import { refreshRatingAfterBindingChange } from './external-rating.service';
 
 const ASSOCIATION_API = 'https://www.cwnupaa.com/api/user/external';
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -120,6 +121,9 @@ export const loginWithAssociation = async (input: Record<string, unknown>) => {
     { new: true, runValidators: true },
   ).select('-password');
   if (!linked) throw new AuthenticationError('队员资料已变化，请重新登录', 403);
+  if (user.associationIdentity?.userId !== upstreamId || user.associationIdentity?.studentId !== user.studentId) {
+    refreshRatingAfterBindingChange(String(user._id));
+  }
   const result = linked.toObject();
   delete result.password;
   return result;

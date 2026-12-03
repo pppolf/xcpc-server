@@ -1,7 +1,7 @@
 import axios from 'axios';
-import User from '../models/user.model';
 import { getVpHistoryKey } from '../services/vp-history-config.service';
 import { getTrainingTargetCount } from './training-target';
+import { getTrainingSyncMembers, saveTrainingSync, type BeforeTrainingSyncSave } from './training-sync-persistence';
 
 export const parseVpContestUrl = (input: unknown) => {
   try {
@@ -77,11 +77,11 @@ const fetchHistory = async (externalId: string, contestUrl: string, apiKey: stri
 
 const nonnegative = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
-export const parseAndSyncVpHistory = async (training: any) => {
+export const parseAndSyncVpHistory = async (training: any, beforeSave?: BeforeTrainingSyncSave) => {
   const contestUrl = parseVpContestUrl(training.vpContestUrl);
   const apiKey = await getVpHistoryKey();
   if (!apiKey) throw new Error('请先在系统设置 → 数据接入与密钥中配置 VP 历史只读 API Key');
-  const users = await User.find({ status: 'Active', role: { $ne: 'Teacher' } });
+  const users = await getTrainingSyncMembers(training);
   const binding = (user: any) =>
     user.associationIdentity?.studentId === user.studentId &&
     /^[1-9]\d{0,18}$/.test(user.associationIdentity?.userId || '')
@@ -221,9 +221,5 @@ export const parseAndSyncVpHistory = async (training: any) => {
   training.vpProblems = problemLabels;
   training.vpFrozen = frozen;
   training.problemCount = problemLabels.length;
-  training.ranklist = ranklist;
-  training.lastSyncedAt = new Date();
-  training.markModified('ranklist');
-  await training.save();
-  return training;
+  return saveTrainingSync(training, ranklist, beforeSave);
 };

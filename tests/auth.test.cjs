@@ -23,6 +23,7 @@ before(async () => {
 });
 after(async () => { await new Promise(resolve => server.close(resolve)); });
 beforeEach(t => {
+  t.mock.method(require('../src/services/external-rating.service'), 'refreshRatingAfterBindingChange', () => {});
   process.env.CWNUPAA_APP_KEY = 'test-private-app-key';
   process.env.SYSTEM_LOGIN_USERNAMES = 'admin';
   t.mock.method(GlobalSetting, 'findOne', () => ({ lean: async () => null }));
@@ -194,4 +195,63 @@ test('send-code forwards normalized email and server key only', async t => {
   });
   assert.equal((await post('send-code', { email: ' Member@Example.com ', appKey: 'forged' })).status, 200);
   assert.equal((await post('send-code', { email: 'invalid' })).status, 400);
+});
+
+const memberId = '111111111111111111111111';
+const authenticatedRequest = (path, role, method, body) => fetch(`${base}/users${path}`, {
+  method,
+  headers: {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${generateToken({ userId: memberId, username: user.username, role, authSource: 'association' })}`,
+  },
+  body: JSON.stringify(body),
+});
+
+test('member creation, edits and batch imports leave website and VJudge settings to their own endpoints', async t => {
+  const checkFields = fields => {
+    assert.equal(fields.realName, user.realName);
+    for (const name of ['rating', 'ratingInfo', 'ojInfo', 'associationIdentity', 'associationOjSyncedAt', 'ojInfo.cf', '$set']) {
+      assert.equal(Object.hasOwn(fields, name), false);
+    }
+  };
+  t.mock.method(User, 'create', async fields => {
+    checkFields(fields);
+    return document(fields);
+  });
+  t.mock.method(User, 'findByIdAndUpdate', (_id, fields) => {
+    checkFields(fields);
+    return { select: async () => document(user) };
+  });
+  t.mock.method(User, 'bulkWrite', async operations => {
+    assert.equal(operations.length, 2);
+    for (const { updateOne } of operations) checkFields(updateOne.update.$set);
+    return { modifiedCount: 2 };
+  });
+  const member = { realName: user.realName, studentId: user.studentId, username: user.username };
+  const payload = {
+    ...member, rating: 9999, ratingInfo: { website: 9999 }, ojInfo: { cf: 'tampered', vjudge: 'tampered' }, 'ojInfo.cf': 'tampered',
+    associationIdentity: { userId: '52' }, associationOjSyncedAt: '2026-11-16T00:00:00Z',
+    $set: { 'ojInfo.cf': 'tampered' },
+  };
+  assert.equal((await authenticatedRequest('', 'Captain', 'POST', payload)).status, 200);
+  assert.equal((await authenticatedRequest(`/${memberId}`, 'Captain', 'PUT', payload)).status, 200);
+  const withoutOj = { ...member, username: 'new-member', studentId: '00202402' };
+  assert.equal((await authenticatedRequest('/batch', 'Captain', 'POST', [payload, withoutOj])).status, 200);
+});
+
+test('ordinary members can set and clear their own VJudge username without replacing website fields', async t => {
+  const updates = t.mock.method(User, 'findByIdAndUpdate', (id, update) => {
+    assert.equal(id, memberId);
+    assert.deepEqual(Object.keys(update.$set), ['ojInfo.vjudge']);
+    return { select: () => ({ lean: async () => ({ ojInfo: { cwnuoj: '9', vjudge: update.$set['ojInfo.vjudge'] } }) }) };
+  });
+  const path = '/oj-bindings/vjudge';
+  for (const [value, expected] of [['  ContestUser  ', 'ContestUser'], ['', '']]) {
+    const response = await authenticatedRequest(path, 'Member', 'PUT', { vjudge: value, userId: 'another-member', ojInfo: { cwnuoj: '99' } });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).data, { ojInfo: { cwnuoj: '9', vjudge: expected }, associationOjSyncedAt: null });
+  }
+  assert.equal((await authenticatedRequest(path, 'Member', 'PUT', { vjudge: 'invalid user' })).status, 400);
+  assert.equal((await fetch(`${base}/users${path}`, { method: 'PUT' })).status, 401);
+  assert.equal(updates.mock.callCount(), 2);
 });

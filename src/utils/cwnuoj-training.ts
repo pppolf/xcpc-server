@@ -1,6 +1,7 @@
 import axios from 'axios';
-import User from '../models/user.model';
+import { getWebsiteTrainingAccount } from '../services/association-oj-bindings.service';
 import { getTrainingTargetCount } from './training-target';
+import { getTrainingSyncMembers, saveTrainingSync, type BeforeTrainingSyncSave } from './training-sync-persistence';
 
 const OJ_ORIGIN = 'https://oj.cwnupaa.com';
 
@@ -56,11 +57,11 @@ export const fetchCWNUOJAcceptedPids = async (uid: string): Promise<Set<number>>
   return new Set(body.pdocs.map((problem: any) => problem.docId));
 };
 
-export const parseAndSyncCWNUOJRank = async (training: any) => {
+export const parseAndSyncCWNUOJRank = async (training: any, beforeSave?: BeforeTrainingSyncSave) => {
   const contest = await fetchCWNUOJContest(training.cwnuojContestUrl);
-  const users = await User.find({ status: 'Active', role: { $ne: 'Teacher' } });
+  const users = await getTrainingSyncMembers(training);
   const validUid = (value: string) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
-  const uids = [...new Set(users.map(user => String(user.ojInfo?.cwnuoj || '').trim()).filter(validUid))];
+  const uids = [...new Set(users.map(user => getWebsiteTrainingAccount(user, 'cwnuoj')).filter(validUid))];
   const acceptedByUid = new Map<string, Set<number>>();
   // Bound concurrency to avoid flooding the OJ when refreshing the whole team.
   for (let index = 0; index < uids.length; index += 5) {
@@ -70,7 +71,7 @@ export const parseAndSyncCWNUOJRank = async (training: any) => {
   }
 
   const ranklist = users.map(user => {
-    const uid = String(user.ojInfo?.cwnuoj || '').trim();
+    const uid = getWebsiteTrainingAccount(user, 'cwnuoj');
     const accepted = acceptedByUid.get(uid);
     const problemStatus: Record<string, { accepted: boolean; time: number }> = {};
     contest.pids.forEach((pid, index) => {
@@ -93,9 +94,5 @@ export const parseAndSyncCWNUOJRank = async (training: any) => {
   training.problemCount = contest.pids.length;
   training.startTime = contest.startTime;
   training.duration = contest.duration;
-  training.lastSyncedAt = new Date();
-  training.ranklist = ranklist;
-  training.markModified('ranklist');
-  await training.save();
-  return training;
+  return saveTrainingSync(training, ranklist, beforeSave);
 };

@@ -1,6 +1,6 @@
 import axios from 'axios';
-import User from '../models/user.model';
 import { getTrainingTargetCount } from './training-target';
+import { getTrainingSyncMembers, saveTrainingSync, type BeforeTrainingSyncSave } from './training-sync-persistence';
 
 const WEBSITE = 'https://www.cwnupaa.com';
 const websiteId = (value: unknown): string => {
@@ -34,7 +34,7 @@ const parseWebsiteTime = (value: unknown): Date => {
 
 const nonnegative = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
-export const parseAndSyncAssociationBoard = async (training: any) => {
+export const parseAndSyncAssociationBoard = async (training: any, beforeSave?: BeforeTrainingSyncSave) => {
   const { boardId, boardUrl } = parseAssociationBoardUrl(training.associationBoardUrl);
   let envelope;
   let personalRows: any[] | undefined;
@@ -119,7 +119,7 @@ export const parseAndSyncAssociationBoard = async (training: any) => {
     }
   }
 
-  const users = await User.find({ status: 'Active', role: { $ne: 'Teacher' } });
+  const users = await getTrainingSyncMembers(training);
   const boundCounts = new Map<string, number>();
   const getBinding = (user: any) => user.associationIdentity && user.associationIdentity.studentId === user.studentId
     ? websiteId(user.associationIdentity.userId) : '';
@@ -165,9 +165,5 @@ export const parseAndSyncAssociationBoard = async (training: any) => {
   training.startTime = startTime;
   training.duration = Math.floor((endTime.getTime() - startTime.getTime()) / 1000);
   training.problemCount = problems.length;
-  training.ranklist = ranklist;
-  training.lastSyncedAt = new Date();
-  training.markModified('ranklist');
-  await training.save();
-  return training;
+  return saveTrainingSync(training, ranklist, beforeSave);
 };

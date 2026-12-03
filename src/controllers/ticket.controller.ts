@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import Ticket from '../models/ticket.model';
 import ContestRecord from '../models/contest-record.model'; // 🟢 [新增] 引入比赛记录模型
-import * as ratingService from '../services/rating.service'; // 🟢 [新增] 引入算分服务
+import * as ratingService from '../services/rating.service';
 import { success, fail } from '../utils/response';
 import Notification from '../models/notification.model';
 
@@ -100,16 +100,6 @@ export const handleTicket = async (req: Request, res: Response) => {
     // === 🟢 通过逻辑 (核心实现) ===
     if (action === 'approve') {
       
-      // 1. 计算原始得分 (复用 ratingService 的逻辑)
-      // 注意参数顺序: type, awardLevel, season, N(总数), rk(排名)
-      const rawScore = ratingService.calculateRawScore(
-        ticket.type,
-        ticket.awardLevel || null,
-        ticket.season,
-        ticket.totalParticipants || 0,
-        ticket.rank || 0
-      );
-
       // 2. 创建正式比赛记录
       // 注意：ticket.contestName 对应 record.name
       await ContestRecord.create({
@@ -120,14 +110,11 @@ export const handleTicket = async (req: Request, res: Response) => {
         awardLevel: ticket.awardLevel || undefined,
         rank: ticket.rank || 0,
         totalParticipants: ticket.totalParticipants || 0,
-        rawScore: rawScore,
+        rawScore: 0,
         ...ratingService.getContestArchiveFields(ticket.season),
         contestDate: ticket.createdAt // 使用工单提交时间作为比赛录入时间
       });
 
-      // 3. 触发该用户的总分重算
-      await ratingService.updateUserTotalRating(ticket.userId.toString());
-      
       // 4. 更新工单状态
       ticket.status = 'Approved';
       ticket.adminComment = '通过';
@@ -137,12 +124,12 @@ export const handleTicket = async (req: Request, res: Response) => {
       await Notification.create({
         userId: ticket.userId,
         title: '✅ 申请已通过',
-        content: `恭喜！您申请的 "${ticket.contestName}" 已审核通过并加分。`,
+        content: `恭喜！您申请的 "${ticket.contestName}" 已审核通过。`,
         type: 'success',
         relatedId: ticket._id
       });
 
-      return success(res, { rawScore }, '审核通过，已自动生成比赛记录并更新 Rating');
+      return success(res, { rawScore: 0 }, '审核通过，已生成比赛记录');
     }
 
     return fail(res, '无效的操作指令');

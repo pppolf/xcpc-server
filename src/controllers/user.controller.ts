@@ -7,12 +7,13 @@ import bcrypt from 'bcryptjs';
 import path from 'path';
 import fs from 'fs';
 import * as authService from '../services/auth.service';
+import { presentUserRating } from '../services/external-rating.service';
 
 // 获取列表
 export const getUsers = async (req: Request, res: Response) => {
   try {
     const users = await userService.findAllUsers(req.query);
-    success(res, users);
+    success(res, { ...users, list: users.list.map(presentUserRating) });
   } catch (error) {
     // 500 错误通常也设置 HTTP 状态码为 500
     fail(res, '服务器错误', 500, 500);
@@ -30,7 +31,7 @@ const handleLogin = (source: 'association' | 'system') => async (req: Request, r
       role: user.role,
       authSource: source,
     });
-    success(res, { user, token }, '登录成功');
+    success(res, { user: presentUserRating(user), token }, '登录成功');
   } catch (error) {
     const status = error instanceof authService.AuthenticationError ? error.status : 500;
     const message = error instanceof authService.AuthenticationError ? error.message : '登录失败，请稍后重试';
@@ -61,7 +62,7 @@ export const createUser = async (req: Request, res: Response) => {
     const userObj = newUser.toObject() as any;
     delete userObj.password;
     
-    success(res, userObj, '新增成功');
+    success(res, presentUserRating(userObj), '新增成功');
   } catch (error: any) {
     // 处理 MongoDB 唯一索引冲突 (E11000)
     if (error.code === 11000) {
@@ -92,9 +93,26 @@ export const updateUser = async (req: Request, res: Response) => {
       return fail(res, '用户不存在', 404);
     }
     
-    success(res, updatedUser, '更新成功');
+    success(res, presentUserRating(updatedUser.toObject()), '更新成功');
   } catch (error) {
     fail(res, '更新失败', 500, 500);
+  }
+};
+
+export const updateVjudgeAccount = async (req: Request, res: Response) => {
+  const userId = req.user?.userId;
+  if (!userId || !/^[a-f\d]{24}$/i.test(userId)) return fail(res, '登录已过期，请重新登录', 401, 401);
+  const value = req.body?.vjudge;
+  const vjudge = typeof value === 'string' ? value.trim() : null;
+  if (vjudge === null || vjudge.length > 128 || /[\s\x00-\x1f\x7f]/.test(vjudge)) {
+    return fail(res, '请输入有效的 VJudge 用户名', 400, 400);
+  }
+  try {
+    const user = await userService.updateVjudgeAccount(userId, vjudge);
+    if (!user) return fail(res, '队员不存在', 404, 404);
+    return success(res, { ojInfo: user.ojInfo, associationOjSyncedAt: user.associationOjSyncedAt ?? null }, 'VJudge 账号已保存');
+  } catch {
+    return fail(res, '保存 VJudge 账号失败，请稍后重试', 500, 500);
   }
 };
 
@@ -212,20 +230,6 @@ export const deleteUser = async (req: Request, res: Response) => {
 
 // 获取个人信息
 export const getUserProfile = async (req: Request, res: Response) => {
-  // 1. 找到所有 ratingInfo 是 null 的用户，把整个对象初始化
-  await User.updateMany(
-    { ratingInfo: null }, 
-    { 
-      $set: { 
-        ratingInfo: { 
-          contest: 0, 
-          problem: 0, 
-          legacy: 0, 
-          activeCoefficient: 1.0 
-        } 
-      } 
-    }
-  );
   try {
     // req.user 是 authMiddleware 解析 Token 后挂载的
     // 但 Token 里的信息可能过时，建议拿着 ID 去数据库查最新的
@@ -238,7 +242,7 @@ export const getUserProfile = async (req: Request, res: Response) => {
       return fail(res, '用户不存在', 404);
     }
 
-    success(res, user);
+    success(res, presentUserRating(user.toObject()));
   } catch (error: any) {
     fail(res, error.message || '获取用户信息失败', 500);
   }
@@ -251,7 +255,7 @@ export const getUserById = async (req: Request, res: Response) => {
     // 排除密码字段
     const user = await User.findById(id).select('-password');
     if (!user) return fail(res, '用户不存在', 404);
-    success(res, user);
+    success(res, presentUserRating(user.toObject()));
   } catch (e: any) {
     fail(res, e.message, 500, 500);
   }
@@ -376,7 +380,7 @@ export const uploadAvatar = async (req: Request & { file?: Express.Multer.File }
     const userObj = currentUser.toObject();
     delete (userObj as any).password;
 
-    return success(res, userObj);
+    return success(res, presentUserRating(userObj));
 
   } catch (error: any) {
     if (req.file && req.file.path) {

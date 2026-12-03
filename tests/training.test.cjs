@@ -11,7 +11,10 @@ const contestId = '6adb59680b835c39ff13486c';
 const termId = '507f1f77bcf86cd799439011';
 const contestUrl = `https://oj.cwnupaa.com/contest/${contestId}`;
 const tdoc = { docId: contestId, title: '测试比赛', pids: [720, 721, 722], beginAt: '2026-10-25T11:00:00Z', endAt: '2026-10-25T13:30:00Z' };
-const member = (id, uid, team = 'First') => ({ _id: id, realName: id, trainingTeam: team, ojInfo: { cwnuoj: uid } });
+const member = (id, uid, team = 'First') => ({
+  _id: id, realName: id, trainingTeam: team, ojInfo: { cwnuoj: uid },
+  studentId: id, associationIdentity: { userId: '7', studentId: id }, associationOjSyncedUserId: '7',
+});
 const makeTraining = () => ({ platform: 'CWNUOJ', title: '', cwnuojContestUrl: contestUrl, targetCount: 2, targetCountFirst: 3, targetCountSecond: 1, ranklist: [{ original: true }], markModified() {}, saved: false, async save() { this.saved = true; } });
 const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } });
 

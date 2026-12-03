@@ -1,6 +1,7 @@
 import axios from "axios";
-import User from "../models/user.model";
+import { getWebsiteTrainingAccount } from "../services/association-oj-bindings.service";
 import { getTrainingTargetCount } from "./training-target";
+import { getTrainingSyncMembers, saveTrainingSync, type BeforeTrainingSyncSave } from "./training-sync-persistence";
 
 const NOWCODER_TEAM_ID = process.env.NOWCODER_TEAM_ID || "726142122";
 
@@ -79,7 +80,7 @@ const getUid = (row: any) => {
   );
 };
 
-const findRankRows = (payload: any): any[] => {
+const findRankRows = (payload: any): any[] | null => {
   const directPaths = [
     ["data", "rankData"],
     ["data", "rankList"],
@@ -92,11 +93,13 @@ const findRankRows = (payload: any): any[] => {
     ["rows"],
   ];
 
+  let hasEmptyRank = false;
   for (const path of directPaths) {
     const value = getByPath(payload, path);
+    if (Array.isArray(value) && !value.length) hasEmptyRank = true;
     if (
       Array.isArray(value) &&
-      value.some((item) => item && typeof item === "object")
+      value.some((item) => item && typeof item === "object" && getUid(item))
     ) {
       return value;
     }
@@ -121,7 +124,7 @@ const findRankRows = (payload: any): any[] => {
 
   visit(payload);
   candidates.sort((a, b) => b.length - a.length);
-  return candidates[0] || [];
+  return candidates[0] ?? (hasEmptyRank ? [] : null);
 };
 
 const getSolved = (row: any) => {
@@ -480,11 +483,8 @@ const parseProblemStatus = (row: any, definitions: any[]) => {
   return statusMap;
 };
 
-export const parseAndSyncNowCoderRank = async (trainingDoc: any) => {
-  const activeUsers = await User.find({
-    status: "Active",
-    role: { $ne: "Teacher" },
-  });
+export const parseAndSyncNowCoderRank = async (trainingDoc: any, beforeSave?: BeforeTrainingSyncSave) => {
+  const users = await getTrainingSyncMembers(trainingDoc);
 
   const contestId =
     trainingDoc.nowcoderContestId || trainingDoc.vjudgeContestId;
@@ -494,6 +494,7 @@ export const parseAndSyncNowCoderRank = async (trainingDoc: any) => {
 
   const rawData = await fetchNowCoderRank(contestId);
   const rows = findRankRows(rawData);
+  if (!rows) throw new Error("牛客比赛榜单不可读取，已保留历史成绩");
   const problemDefinitions = getProblemDefinitions(rawData);
   const statsMap = new Map<string, any>();
 
@@ -509,8 +510,9 @@ export const parseAndSyncNowCoderRank = async (trainingDoc: any) => {
     });
   });
 
-  const newRanklist = activeUsers.map((user) => {
-    const nowcoderId = normalizeKey(user.ojInfo?.nc);
+  const newRanklist = users.map((user) => {
+    const account = getWebsiteTrainingAccount(user, "nc");
+    const nowcoderId = normalizeKey(account);
     const stats = statsMap.get(nowcoderId);
     const solved = stats?.solved || 0;
     const penalty = stats?.penalty || 0;
@@ -522,19 +524,16 @@ export const parseAndSyncNowCoderRank = async (trainingDoc: any) => {
       realName: user.realName,
       trainingTeam: user.trainingTeam,
       targetCount,
-      vjudgeHandle: user.ojInfo?.nc || "",
+      vjudgeHandle: account,
       solved,
-      ...(stats ? { syncStatus: "synced" } : {}),
+      syncStatus: stats ? "synced" : account ? "not-participating" : "unbound",
       nowcoderContestSolved: stats?.contestSolved,
       penalty,
       isAK: solved >= trainingDoc.problemCount,
-      isPassed: solved >= targetCount,
+      isPassed: Boolean(stats) && solved >= targetCount,
       problemStatus,
     };
   });
 
-  trainingDoc.ranklist = newRanklist;
-  trainingDoc.markModified("ranklist");
-  await trainingDoc.save();
-  return trainingDoc;
+  return saveTrainingSync(trainingDoc, newRanklist, beforeSave);
 };

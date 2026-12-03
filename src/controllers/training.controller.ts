@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
+import { isObjectIdOrHexString } from 'mongoose';
 import Training from '../models/training.model';
 import { parseAndSyncRank } from '../utils/vjudge';
-import { parseAndSyncNowCoderRank } from '../utils/nowcoder-training';
 import { success, fail } from '../utils/response';
 import User from '../models/user.model';
 import { getTrainingTargetCount } from '../utils/training-target';
@@ -13,6 +13,8 @@ import { isSystemAccount } from '../services/auth.service';
 import { getTermCatalog, validateTrainingTermId, buildTrainingTermFilter, TermError } from '../services/term.service';
 import { parseAndSyncVpHistory } from '../utils/vp-system-training';
 import { parseTrainingPracticeUrl } from '../utils/training-practice';
+import { syncTraining, trainingSyncPlatforms } from '../services/training-sync.service';
+import { formatTrainingSyncDeadline, parseTrainingSyncDeadline } from '../utils/training-sync-deadline';
 
 const validateProblemSetterIds = async (value: unknown): Promise<string[]> => {
   if (!Array.isArray(value) || value.length > 1000
@@ -76,6 +78,27 @@ export const getTrainingDetail = async (req: Request, res: Response) => {
   }
 };
 
+export const updateTrainingSyncSettings = async (req: Request, res: Response) => {
+  if (!isObjectIdOrHexString(req.params.id)) return fail(res, '训练编号无效', 400, 400);
+  let deadline;
+  try {
+    deadline = parseTrainingSyncDeadline(req.body?.deadline);
+  } catch {
+    return fail(res, '请选择有效的自动同步截止时间', 400, 400);
+  }
+  try {
+    const training = await Training.findOneAndUpdate(
+      { _id: req.params.id, platform: { $in: trainingSyncPlatforms } },
+      { $set: { autoSyncDeadline: deadline }, $inc: { __v: 1 } },
+      { new: true },
+    ).select('autoSyncDeadline').lean();
+    if (!training) return fail(res, '未找到支持自动同步的训练', 404, 404);
+    success(res, { deadline: formatTrainingSyncDeadline(training.autoSyncDeadline) });
+  } catch {
+    fail(res, '训练自动同步设置保存失败', 500, 500);
+  }
+};
+
 export const createTraining = async (req: Request, res: Response) => {
   let problemSetterIds;
   let termId;
@@ -88,7 +111,7 @@ export const createTraining = async (req: Request, res: Response) => {
     return fail(res, e.message, 400, 400);
   }
   try {
-    const data = { ...req.body, problemSetterIds, termId, practiceUrl, ranklist: [] };
+    const data = { ...req.body, problemSetterIds, termId, practiceUrl, ranklist: [], autoSyncDeadline: null };
     if (['CWNUOJ', 'ASSOCIATION_BOARD', 'VP_SYSTEM'].includes(req.body?.platform)) {
       const training = new Training(data);
       if (training.platform === 'CWNUOJ') await parseAndSyncCWNUOJRank(training);
@@ -116,26 +139,7 @@ export const refreshTraining = async (req: Request, res: Response) => {
   try {
     const training = await Training.findById(req.params.id);
     if (!training) return fail(res, '未找到记录');
-    if (training.platform === 'VP_SYSTEM') return success(res, await presentTraining(await parseAndSyncVpHistory(training)));
-
-    if (training.platform === 'VJUDGE') {
-      const updated = await parseAndSyncRank(training);
-      return success(res, await presentTraining(updated));
-    }
-
-    if (training.platform === 'NOWCODER') {
-      const updated = await parseAndSyncNowCoderRank(training);
-      return success(res, await presentTraining(updated));
-    }
-
-    if (training.platform === 'CWNUOJ') {
-      return success(res, await presentTraining(await parseAndSyncCWNUOJRank(training)));
-    }
-    if (training.platform === 'ASSOCIATION_BOARD') {
-      return success(res, await presentTraining(await parseAndSyncAssociationBoard(training)));
-    }
-
-    success(res, await presentTraining(training));
+    success(res, await presentTraining(await syncTraining(training)));
   } catch (e: any) {
     fail(res, e.message);
   }
@@ -204,7 +208,7 @@ export const updateTraining = async (req: Request, res: Response) => {
     if (!training.termId && termId === undefined) return fail(res, '请选择所属计分学期', 400, 400);
     const previousPlatform = training.platform;
     // Ranklists can only be written by a source sync or the import endpoint.
-    const { ranklist, problemSetters, practiceUrl: _, ...changes } = req.body ?? {};
+    const { ranklist, problemSetters, practiceUrl: _, autoSyncDeadline, ...changes } = req.body ?? {};
     training.set({
       ...changes,
       ...(problemSetterIds ? { problemSetterIds } : {}),
@@ -244,68 +248,6 @@ export const updateTraining = async (req: Request, res: Response) => {
     await training.save();
 
     await recalculateRanklistTargets(training);
-    success(res, await presentTraining(training));
-  } catch (e: any) {
-    fail(res, e.message);
-  }
-};
-
-export const importTrainingData = async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const { content } = req.body;
-
-    const training = await Training.findById(id);
-    if (!training) return fail(res, '训练不存在');
-
-    const activeMembers = await User.find({ role: { $ne: 'Teacher' }, status: 'Active' });
-    const scoreMap = new Map<string, number>();
-
-    if (content) {
-      const lines = content.split('\n');
-      lines.forEach((line: string) => {
-        const parts = line.trim().split(/\t+|\s+/);
-        if (parts.length < 2) return;
-
-        const name = parts[0];
-        const solved = parseInt(parts[1]) || 0;
-        const studentId = parts[2];
-
-        if (studentId) {
-          scoreMap.set(studentId, solved);
-        } else {
-          scoreMap.set(name, solved);
-        }
-      });
-    }
-
-    training.ranklist = activeMembers.map((user) => {
-      let solved = 0;
-      if (scoreMap.has(user.studentId)) {
-        solved = scoreMap.get(user.studentId) || 0;
-      } else if (scoreMap.has(user.realName)) {
-        solved = scoreMap.get(user.realName) || 0;
-      }
-
-      const targetCount = getTrainingTargetCount(training, user);
-
-      return {
-        userId: user._id,
-        realName: user.realName,
-        trainingTeam: user.trainingTeam,
-        targetCount,
-        vjudgeHandle: user.studentId,
-        solved,
-        penalty: 0,
-        isAK: solved >= training.problemCount,
-        isPassed: solved >= targetCount,
-        problemStatus: {},
-      };
-    });
-
-    training.markModified('ranklist');
-    await training.save();
-
     success(res, await presentTraining(training));
   } catch (e: any) {
     fail(res, e.message);

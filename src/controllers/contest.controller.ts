@@ -23,15 +23,6 @@ export const addContestRecord = async (req: Request, res: Response) => {
       return fail(res, '缺少必要参数');
     }
 
-    // A. 计算原始得分 (存库前先算好，方便查看)
-    const rawScore = ratingService.calculateRawScore(
-      type, 
-      awardLevel || null, 
-      season, 
-      totalParticipants || 0,
-      rank || 0
-    );
-
     // B. 创建记录
     const newRecord = await ContestRecord.create({
       userId,
@@ -41,14 +32,11 @@ export const addContestRecord = async (req: Request, res: Response) => {
       awardLevel: awardLevel || null,
       rank: rank || 0,
       totalParticipants: totalParticipants || 0,
-      rawScore,
+      rawScore: 0,
       ...ratingService.getContestArchiveFields(season),
     });
 
-    // C. [关键步骤] 触发该用户的总分重算
-    const newTotalRating = await ratingService.updateUserTotalRating(userId);
-
-    success(res, { record: newRecord, newTotalRating }, '录入成功, Rating 已更新');
+    success(res, { record: newRecord }, '比赛记录已录入');
   } catch (error: any) {
     fail(res, error.message || '录入失败', 500);
   }
@@ -79,18 +67,15 @@ export const deleteContestRecord = async (req: Request, res: Response) => {
     // 删除
     await ContestRecord.findByIdAndDelete(id);
     
-    // [关键步骤] 删除后也要触发重算！
-    await ratingService.updateUserTotalRating(userId);
-
     await Notification.create({
       userId: userId,
       title: '⚠️ 比赛荣誉记录被删除',
-      content: `因为系统Rating计算出错等原因, 您的本次比赛记录 ${record.name} 被管理员删除, Rating已重新计算。`,
+      content: `您的比赛记录 ${record.name} 已被管理员删除。`,
       type: 'warning',
       relatedId: id
     });
 
-    success(res, null, '删除成功, Rating 已重新计算');
+    success(res, null, '删除成功');
   } catch (error: any) {
     fail(res, `删除失败:${error}`, 500);
   }
@@ -129,7 +114,6 @@ export const importContestRankings = async (req: Request, res: Response) => {
     };
 
     const recordsToInsert = [];
-    const userIdsToUpdate = new Set<string>();
 
     // 2. 遍历前端传来的每一行（每一个队伍/排名）
     for (const team of rawData) {
@@ -162,15 +146,6 @@ export const importContestRankings = async (req: Request, res: Response) => {
 
         // --- 找到用户了，准备数据 ---
         
-        // 计算分数 (复用 service)
-        const rawScore = ratingService.calculateRawScore(
-          type,
-          null, // 导入通常没有奖项等级字段，主要靠排名
-          season,
-          totalParticipants,
-          currentRank
-        );
-
         recordsToInsert.push({
           userId: targetUser._id,
           type,
@@ -178,12 +153,11 @@ export const importContestRankings = async (req: Request, res: Response) => {
           season,
           rank: currentRank,
           totalParticipants,
-          rawScore,
+          rawScore: 0,
           contestDate: new Date(),
           ...ratingService.getContestArchiveFields(season),
         });
 
-        userIdsToUpdate.add(targetUser._id.toString());
         results.successCount++;
       }
     }
@@ -191,13 +165,6 @@ export const importContestRankings = async (req: Request, res: Response) => {
     // 3. 批量写入数据库
     if (recordsToInsert.length > 0) {
       await ContestRecord.insertMany(recordsToInsert);
-      
-      // 4. 批量触发 Rating 更新 (异步执行即可，不需要等)
-      // 注意：如果人数很多，这里可能要很久，建议用 Promise.all 或者队列
-      // 这里简单处理：
-      for (const uid of userIdsToUpdate) {
-        await ratingService.updateUserTotalRating(uid);
-      }
     }
 
     success(res, results, `导入完成: 成功录入 ${results.successCount} 人次`);

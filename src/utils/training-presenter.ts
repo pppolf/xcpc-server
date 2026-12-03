@@ -2,6 +2,7 @@ import User from '../models/user.model';
 import { getTrainingTargetCount } from './training-target';
 import { resolveTrainingPracticeUrl } from './training-practice';
 import { getTermCatalog, resolveTrainingTerm, resolveTermAtTime, TrainingTerm } from '../services/term.service';
+import { formatTrainingSyncDeadline } from './training-sync-deadline';
 
 // Apply the local setter exemption only to API output. Stored ranklists remain
 // the actual imported/synced results, so removing a setter restores their result.
@@ -48,6 +49,7 @@ export const presentTrainings = async (documents: any[], catalogTerms?: Training
     return { ...training, resolvedPracticeUrl: resolveTrainingPracticeUrl(training), termId: training.termId || null, resolvedTermId: term?._id || null,
       termName: term?.termName || null, termAssignment: training.termId ? 'manual' : term ? 'automatic' : 'unassigned',
       eventTermId: eventTerm?._id || null, eventTermName: eventTerm?.termName || null,
+      autoSyncDeadline: formatTrainingSyncDeadline(training.autoSyncDeadline),
       problemSetterIds: ids, problemSetters: setters.map((user: any) => ({
       _id: String(user._id), realName: user.realName, studentId: user.studentId, status: user.status,
     })), ranklist };
