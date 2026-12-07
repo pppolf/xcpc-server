@@ -7,6 +7,7 @@ import bcrypt from 'bcryptjs';
 import path from 'path';
 import fs from 'fs';
 import * as authService from '../services/auth.service';
+import { TrackerError } from '../services/association-tracker.service';
 import { presentUserRating } from '../services/external-rating.service';
 
 // 获取列表
@@ -15,7 +16,7 @@ export const getUsers = async (req: Request, res: Response) => {
     const users = await userService.findAllUsers(req.query);
     success(res, { ...users, list: users.list.map(presentUserRating) });
   } catch (error) {
-    // 500 错误通常也设置 HTTP 状态码为 500
+    if (error instanceof TrackerError) return fail(res, error.message, error.status, error.status);
     fail(res, '服务器错误', 500, 500);
   }
 };
@@ -167,9 +168,9 @@ export const batchUpdateMembers = async (req: Request, res: Response) => {
 };
 
 // 导出现役队员数据
-export const getActiveUsersForExport = async (_req: Request, res: Response) => {
+export const getActiveUsersForExport = async (req: Request, res: Response) => {
   try {
-    const users = await userService.findActiveUsersForExport();
+    const users = await userService.findActiveUsersForExport(req.query);
 
     const rows = users.map((user: any) => ({
       username: user.username || '',
@@ -186,7 +187,11 @@ export const getActiveUsersForExport = async (_req: Request, res: Response) => {
       role: user.role || 'Member',
       status: user.status || 'Active',
       trainingTeam: user.trainingTeam || 'Second',
-      problemNumber: user.problemNumber || 0,
+      problemNumber: user.websitePracticeCount,
+      websitePracticeStatus: user.websitePracticeStatus,
+      websitePracticeSyncedAt: user.websitePracticeSyncedAt,
+      websitePracticeCount: user.websitePracticeCount,
+      websitePracticePlatforms: user.websitePracticePlatforms,
       ojInfo: {
         cf: user.ojInfo?.cf || '',
         at: user.ojInfo?.at || '',
@@ -195,19 +200,12 @@ export const getActiveUsersForExport = async (_req: Request, res: Response) => {
         cwnuoj: user.ojInfo?.cwnuoj || '',
         vjudge: user.ojInfo?.vjudge || '',
       },
-      ojStats: {
-        codeforces: user.ojStats?.codeforces || 0,
-        atcoder: user.ojStats?.atcoder || 0,
-        nowcoder: user.ojStats?.nowcoder || 0,
-        luogu: user.ojStats?.luogu || 0,
-        cwnuoj: user.ojStats?.cwnuoj || 0,
-        lastUpdate: user.ojStats?.lastUpdate || null,
-      },
     }));
 
     success(res, rows, '获取现役队员导出数据成功');
   } catch (error: any) {
-    fail(res, error.message || '获取现役队员导出数据失败', 500, 500);
+    if (error instanceof TrackerError) return fail(res, error.message, error.status, error.status);
+    fail(res, '获取现役队员导出数据失败', 500, 500);
   }
 };
 

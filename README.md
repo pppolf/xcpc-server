@@ -129,6 +129,12 @@ AC 记为通过；计分题仅在取得有效满分时记为通过，部分分�
 前端文本输入停止 300 毫秒后查询、下拉条件立即查询，筛选改变回到第一页；旧请求不会覆盖新条件的结果。
 查无匹配或请求失败只改变结果和提示，保留筛选框内容；重置筛选保留当前每页条数。
 
+### 队员列表刷题量
+
+列表和现役队员导出通过已验证的官网账号关联 CP Tracker。默认显示官网累计通过题数，每小时的第 15 分钟更新。官网暂时无法访问时，累计值保留上一次成功同步的记录及时间。首次部署可执行 `node dist/scripts/sync-website-practice.js` 初始化累计数据。
+
+`GET /users` 和 `GET /users/export/active` 支持成对传入 `startDate`、`endDate`，格式为 `YYYY-MM-DD`。指定日期时直接向官网查询该区间内的首次 AC，包含北京时间的首尾两天。两接口返回 `websitePracticeCount`、`websitePracticePlatforms` 和 `websitePracticeStatus`。已绑定且无刷题记录时返回 0，未绑定或暂无统计时返回 null。列表可用 `practiceSort=asc` 或 `desc` 在所有匹配队员中排序，再取指定页。
+
 ## 批量修改状态与队伍
 
 管理员使用 `PUT /users/batch/membership`，提供 `userIds`（表格勾选）或 `studentIds`（一行一个学号解析后的数组），两者互斥。

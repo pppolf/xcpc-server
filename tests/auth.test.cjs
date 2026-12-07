@@ -210,7 +210,7 @@ const authenticatedRequest = (path, role, method, body) => fetch(`${base}/users$
 test('member creation, edits and batch imports leave website and VJudge settings to their own endpoints', async t => {
   const checkFields = fields => {
     assert.equal(fields.realName, user.realName);
-    for (const name of ['rating', 'ratingInfo', 'ojInfo', 'associationIdentity', 'associationOjSyncedAt', 'ojInfo.cf', '$set']) {
+    for (const name of ['problemNumber', 'ojStats', 'websitePracticeCount', 'rating', 'ratingInfo', 'ojInfo', 'associationIdentity', 'associationOjSyncedAt', 'ojInfo.cf', '$set']) {
       assert.equal(Object.hasOwn(fields, name), false);
     }
   };
@@ -229,7 +229,7 @@ test('member creation, edits and batch imports leave website and VJudge settings
   });
   const member = { realName: user.realName, studentId: user.studentId, username: user.username };
   const payload = {
-    ...member, rating: 9999, ratingInfo: { website: 9999 }, ojInfo: { cf: 'tampered', vjudge: 'tampered' }, 'ojInfo.cf': 'tampered',
+    ...member, problemNumber: 12, ojStats: {}, websitePracticeCount: 12, rating: 9999, ratingInfo: { website: 9999 }, ojInfo: { cf: 'tampered', vjudge: 'tampered' }, 'ojInfo.cf': 'tampered',
     associationIdentity: { userId: '52' }, associationOjSyncedAt: '2026-11-16T00:00:00Z',
     $set: { 'ojInfo.cf': 'tampered' },
   };

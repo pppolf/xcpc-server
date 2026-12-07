@@ -7,6 +7,8 @@ export class TrackerError extends Error {
   constructor(message: string, public status = 502) { super(message); }
 }
 
+export class TrackerUserNotFoundError extends TrackerError {}
+
 export const trackerUserId = (user: {
   studentId: string;
   associationIdentity?: { userId: string; studentId: string };
@@ -45,6 +47,9 @@ export const readAssociationTracker = async (path: string, apiKey: string, paylo
   const codes = [status, envelope?.code];
   if (codes.includes(401) || codes.includes(403)) {
     throw new TrackerError('协会官网 CP Tracker 的 API Key 无效或缺少「CP Tracker数据获取」权限，请联系管理员', 503);
+  }
+  if (status === 404 && envelope?.code === 404 && envelope.msg === '官网用户不存在') {
+    throw new TrackerUserNotFoundError('协会官网找不到该绑定账号的 CP Tracker，请确认官网账号后重试');
   }
   if (codes.includes(404) && path !== '/practice-counts') {
     throw new TrackerError('协会官网找不到该绑定账号的 CP Tracker，请确认官网账号后重试');

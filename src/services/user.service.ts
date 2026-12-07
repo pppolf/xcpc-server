@@ -1,6 +1,8 @@
 import User, { IUser } from '../models/user.model';
 import bcrypt from 'bcryptjs';
-import MonthlySnapshot from '../models/monthly-snapshot.model';
+import { trackerUserId, TrackerError } from './association-tracker.service';
+import { getWebsitePractice } from './website-practice.service';
+import { practiceDateRange, practiceOrder } from '../utils/member-practice-query';
 import { isSystemAccount } from './auth.service';
 
 // 查询参数接口
@@ -17,6 +19,9 @@ interface UserQuery {
   studentId?: string; // 登录查找用
   page?: string;
   pageSize?: string;
+  startDate?: string;
+  endDate?: string;
+  practiceSort?: string;
 }
 
 // 辅助函数：加密密码
@@ -26,7 +31,11 @@ const hashPassword = async (password: string) => {
 };
 
 // Website bindings are written by the integration. VJudge has its own self-service endpoint.
-const protectedMemberFields = new Set(['rating', 'ratingInfo', 'associationIdentity', 'associationOjSyncedAt', 'associationOjSyncedUserId', 'ojInfo', '__proto__', 'constructor']);
+const protectedMemberFields = new Set([
+  'rating', 'ratingInfo', 'associationIdentity', 'associationOjSyncedAt', 'associationOjSyncedUserId',
+  'ojInfo', 'problemNumber', 'ojStats', 'websitePracticeCount', 'websitePracticePlatforms',
+  'websitePracticeSyncedAt', 'websitePracticeStatus', '__proto__', 'constructor',
+]);
 const memberFields = (input: Partial<IUser>): Partial<IUser> => {
   return Object.fromEntries(Object.entries(input).filter(([key]) =>
     !protectedMemberFields.has(key) && !key.startsWith('$') && !key.includes('.'),
@@ -61,7 +70,28 @@ export const batchCreateUsers = async (users: IUser[]) => {
   return await User.bulkWrite(operations);
 };
 
-// 2. findAllUsers 方法
+type PracticeQuery = Pick<UserQuery, 'startDate' | 'endDate'>;
+
+type WebsiteCounts = Awaited<ReturnType<typeof getWebsitePractice>>;
+function practiceFields(id: string | null, counts: WebsiteCounts) {
+  const score = id ? counts.get(id) : undefined;
+  return {
+    websitePracticeStatus: !id ? 'unbound' : score ? 'ready' : 'unavailable',
+    websitePracticeCount: score?.total ?? null,
+    websitePracticePlatforms: score?.platforms ?? null,
+    websitePracticeSyncedAt: score?.syncedAt ?? null,
+    problemNumber: score?.total ?? null,
+  };
+}
+
+function loadMemberPractice(
+  members: Pick<IUser, 'studentId' | 'associationIdentity'>[], range: ReturnType<typeof practiceDateRange>,
+) {
+  const ids = members.map(trackerUserId);
+  const uniqueIds = [...new Set(ids.filter((id): id is string => id !== null))];
+  return getWebsitePractice(uniqueIds, range);
+}
+
 export const findAllUsers = async (query: UserQuery) => {
   const matchStage: any = {};
 
@@ -89,100 +119,29 @@ export const findAllUsers = async (query: UserQuery) => {
   if (query.username) matchStage.username = query.username;
   if (query.studentId) matchStage.studentId = query.studentId;
 
-  // 2. 分页参数处理 (必须转为数字)
-  const page = parseInt(query.page || '1');
-  const pageSize = parseInt(query.pageSize || '10');
-  const skip = (page - 1) * pageSize;
-
-  // 3. 执行聚合管道
-  const result = await User.aggregate([
-    // 第一步：筛选数据
-    { $match: matchStage },
-
-    // 第二步：添加自定义排序权重字段 (roleOrder)
-    {
-      $addFields: {
-        roleOrder: {
-          $switch: {
-            branches: [
-              { case: { $eq: ['$role', 'Captain'] }, then: 1 },        // 队长排第 1
-              { case: { $eq: ['$role', 'Vice-Captain'] }, then: 2 },        // 副队长排第 2
-              { case: { $eq: ['$role', 'Student-Coach'] }, then: 3 },  // 学生教练排第 3
-              { case: { $eq: ['$role', 'Member'] }, then: 4 }          // 普通队员排第 4
-            ],
-            default: 99 // 其他角色（如 Teacher 如果被查出来）排最后
-          }
-        }
-      }
-    },
-
-    // 第三步：多级排序
-    {
-      $sort: {
-        roleOrder: 1,       // 1. 按角色权重升序 (1->2->3)
-        problemNumber: -1,  // 2. 按刷题量降序 (大->小)
-        studentId: 1        // 3. 按学号升序 (小->大)
-      }
-    },
-
-    // 第四步：分页与统计 (Facet)
-    {
-      $facet: {
-        // 分支 A: 获取分页数据
-        data: [
-          { $skip: skip },
-          { $limit: pageSize },
-          // 剔除敏感字段和临时字段
-          { $project: { password: 0, roleOrder: 0, __v: 0 } } 
-        ],
-        // 分支 B: 计算总数
-        metadata: [
-          { $count: 'total' }
-        ]
-      }
-    }
-  ]);
-
-  // 4. 格式化返回结果
-  // aggregate 返回的是数组 [{ data: [], metadata: [{ total: 10 }] }]
-  const userList = result[0].data;
-  const total = result[0].metadata[0] ? result[0].metadata[0].total : 0;
-
-  if (userList.length > 0) {
-    // A. 确定要查哪个月的快照 (本月1号的快照 = 截止上月底的数据)
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1; // 1-12
-
-    // B. 提取本页所有用户的 ID
-    const userIds = userList.map((u: any) => u._id);
-
-    // C. 去 MonthlySnapshot 表批量查找
-    const snapshots = await MonthlySnapshot.find({
-      userId: { $in: userIds },
-      year: currentYear,
-      month: currentMonth
-    });
-
-    // D. 建立哈希映射 (UserId -> TotalSolved) 方便快速查找
-    const snapshotMap = new Map<string, number>();
-    snapshots.forEach(s => snapshotMap.set(s.userId.toString(), s.totalSolved));
-
-    // E. 将数据合并回 userList
-    // 注意：aggregate 返回的对象不是 Mongoose Document，而是普通 JS 对象，可以直接赋值
-    userList.forEach((user: any) => {
-      // 如果 map 里有值，就取快照值；如果没有(新人或还没生成)，默认为 0
-      user.lastMonthSolved = snapshotMap.get(user._id.toString()) || 0;
-    });
+  const range = practiceDateRange(query);
+  const order = practiceOrder(query.practiceSort);
+  const page = Number(query.page ?? 1);
+  const pageSize = Number(query.pageSize ?? 10);
+  if (![page, pageSize].every(n => Number.isSafeInteger(n) && n > 0)) {
+    throw new TrackerError('分页参数必须为正整数', 400);
   }
-  // =======================================================
 
-  return {
-    list: userList,
-    total,
-    page,
-    pageSize
-  };
+  // Rank the full set before slicing. Only read full profiles for the requested page.
+  const candidates = await User.find(matchStage).select('role studentId associationIdentity.userId associationIdentity.studentId').lean();
+  const counts = await loadMemberPractice(candidates, range);
+  const ranked = candidates.map(row => ({ ...row, ...practiceFields(trackerUserId(row), counts) })).sort(order);
+  const start = (page - 1) * pageSize;
+  const selected = ranked.slice(start, start + pageSize);
+  const profiles = selected.length ? await User.find({ ...matchStage, _id: { $in: selected.map(row => row._id) } })
+    .select('-password -__v -problemNumber -ojStats').lean() : [];
+  const byProfileId = new Map(profiles.map(user => [String(user._id), user]));
+  const list = selected.flatMap(row => {
+    const user = byProfileId.get(String(row._id));
+    if (!user) return [];
+    return [{ ...user, ...practiceFields(trackerUserId(user), counts) }];
+  });
+  return { list, total: ranked.length, page, pageSize };
 };
 
 export const findUserById = async (id: string) => {
@@ -245,11 +204,14 @@ export const batchUpdateMembers = async (
   };
 };
 
-export const findActiveUsersForExport = async () => {
-  return await User.find({ status: 'Active', role: { $ne: 'Teacher' } })
-    .select('-password -__v')
+export const findActiveUsersForExport = async (query: PracticeQuery = {}) => {
+  const range = practiceDateRange(query);
+  const members = await User.find({ status: 'Active', role: { $ne: 'Teacher' } })
+    .select('-password -__v -problemNumber -ojStats')
     .sort({ trainingTeam: 1, grade: 1, studentId: 1 })
     .lean();
+  const counts = await loadMemberPractice(members, range);
+  return members.map(member => ({ ...member, ...practiceFields(trackerUserId(member), counts) }));
 };
 
 export const deleteUser = async (studentId: string) => {

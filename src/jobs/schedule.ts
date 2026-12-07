@@ -6,10 +6,20 @@ import { syncAllMemberOjAccounts } from '../services/association-oj-bindings.ser
 import { TrackerError } from '../services/association-tracker.service';
 import { syncExternalRatings } from '../services/external-rating.service';
 import { syncScheduledTrainings } from '../services/training-sync.service';
+import { syncWebsitePractice } from '../services/website-practice.service';
 
 // 初始化定时任务
 export const initScheduledJobs = () => {
   console.log("[Job] 定时任务系统已启动...");
+
+  cron.schedule("15 * * * *", async () => {
+    try {
+      const { synced, unavailable, failed } = await syncWebsitePractice();
+      console.log(`[Job] 官网累计刷题统计：同步 ${synced}，账号不存在 ${unavailable}，失败 ${failed}`);
+    } catch {
+      console.error('[Job] 官网累计刷题统计同步失败，请检查官网数据接入与数据库连接');
+    }
+  }, { timezone: 'Asia/Shanghai', noOverlap: true });
 
   // 每日北京时间 03:00，先同步账号绑定，再同步公开 Rating、刷题数和训练成绩。
   cron.schedule("0 3 * * *", async () => {
