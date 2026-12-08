@@ -36,8 +36,9 @@ function validateRow({ fields }: MemberRow, isNew: boolean) {
   if (fields.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.email)) errors.push('邮箱格式有误');
   if (fields.tsize && !shirtSizes.includes(fields.tsize)) errors.push('T恤尺寸不在可选范围内');
   if (fields.entryYear) {
-    if (!/^\d{4}$/.test(fields.entryYear)) errors.push('入学年份应为 4 位数字');
-    else if (fields.grade.match(/\d{4}/)?.[0] !== fields.entryYear) errors.push('请同时填写与入学年份一致的年级');
+    const year = /^(\d{4})(?:年(?:0?[1-9]|1[0-2])月)?$/.exec(fields.entryYear)?.[1];
+    if (!year) errors.push('入学年份请填写 4 位年份或年月（如 2026年9月）');
+    else if (fields.grade.match(/\d{4}/)?.[0] !== year) errors.push('请同时填写与入学年份一致的年级');
   }
   return errors;
 }

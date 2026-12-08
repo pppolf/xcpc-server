@@ -84,13 +84,23 @@ async function loadWorkbook(buffer: Buffer) {
   }
 }
 
-function readCell(cell: ExcelJS.Cell): string {
-  const value = cell.value;
+function readCell(cell: ExcelJS.Cell, column?: ImportColumn): string {
+  const rawValue = cell.value;
+  // ExcelJS can return a rich-text object as the displayed text of a hyperlink.
+  const value = rawValue && typeof rawValue === 'object' && 'hyperlink' in rawValue
+    ? rawValue.text
+    : rawValue;
   if (value == null) return '';
   if (typeof value === 'string') return value.trim();
-  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e15) return String(value);
-  if (typeof value === 'object' && 'richText' in value) return value.richText.map(part => part.text).join('').trim();
-  if (typeof value === 'object' && 'hyperlink' in value) return value.text.trim();
+  if (typeof value === 'number') {
+    if (column?.textOnly) {
+      throw new ImportWorkbookError(`单元格 ${cell.address} 的${column.header}请按文本重新输入，以保留完整号码`);
+    }
+    if (Number.isFinite(value) && Math.abs(value) < 1e15) return String(value);
+  }
+  if (typeof value === 'object' && 'richText' in value && Array.isArray(value.richText)) {
+    return value.richText.map(part => part.text).join('').trim();
+  }
   throw new ImportWorkbookError(`单元格 ${cell.address} 请填写文本或普通数字，长号码请按文本重新输入`);
 }
 
@@ -110,13 +120,7 @@ export async function readImportWorkbook(buffer: Buffer, sheetName: string, colu
       if (col > columns.length && readCell(cell)) throw new ImportWorkbookError(`单元格 ${cell.address} 超出模板列，请检查文件`);
     });
     if (rowNumber <= 2) return;
-    const cells = columns.map((column, index) => {
-      const cell = row.getCell(index + 1);
-      if (column.textOnly && typeof cell.value === 'number') {
-        throw new ImportWorkbookError(`单元格 ${cell.address} 的${column.header}请按文本重新输入，以保留完整号码`);
-      }
-      return readCell(cell);
-    });
+    const cells = columns.map((column, index) => readCell(row.getCell(index + 1), column));
     if (cells.every(value => !value)) return;
     if (data.length >= maxRows) throw new ImportWorkbookError('单份模板最多支持 1000 条数据');
     data.push({ rowNumber, cells });

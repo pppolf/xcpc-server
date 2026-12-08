@@ -54,13 +54,20 @@ test('download, fill, preview and confirm preserve text identifiers and update o
   assert.equal(sheet.getColumn(8).numFmt, '@');
   // A blank worksheet row must not change the row numbers shown to the operator.
   sheet.getRow(4).values = newProfile;
+  sheet.getCell('J4').value = '2026年9月';
+  sheet.getCell('I4').value = {
+    text: { richText: [{ font: { underline: true }, text: 'demo' }, { text: '@example.com' }] },
+    hyperlink: 'mailto:destination@example.com',
+  };
   sheet.getRow(5).values = ['原队员', '', '', '', '', '00043', '', '', 'update@example.com'];
+  sheet.getCell('I5').value = { text: 'update@example.com', hyperlink: 'mailto:destination@example.com' };
   const existing = { _id: '111111111111111111111112', username: 'old-name', studentId: '00043', role: 'Captain' };
   mockUsers(t, [existing]);
   const write = t.mock.method(User, 'bulkWrite', async operations => {
     const inserted = operations[0].insertOne.document;
     assert.equal(inserted.studentId, '00042');
     assert.equal(inserted.idCard, newProfile[7]);
+    assert.equal(inserted.email, newProfile[8]);
     assert.equal(inserted.username, '00042');
     assert.equal(inserted.tsize, 'L');
     assert.match(inserted.password, /^\$2[aby]\$/);
@@ -83,12 +90,16 @@ test('reports duplicate or incomplete rows and does not write a batch containing
   sheet.addRow(newProfile);
   sheet.addRow(newProfile);
   sheet.addRow(['资料不全']);
+  sheet.addRow(newProfile.map((value, index) => index === 5 ? '00044' : index === 9 ? '2026年13月' : value));
+  sheet.addRow(newProfile.map((value, index) => index === 5 ? '00045' : index === 9 ? '2025年09月' : value));
   mockUsers(t, []);
   const write = t.mock.method(User, 'bulkWrite', async () => assert.fail('Unexpected write'));
   const [, preview] = await upload('/preview', workbook);
-  assert.deepEqual(preview.data.rows.map(row => row.status), ['error', 'error', 'error']);
+  assert.deepEqual(preview.data.rows.map(row => row.status), ['error', 'error', 'error', 'error', 'error']);
   assert.match(preview.data.rows[0].message, /重复/);
   assert.match(preview.data.rows[2].message, /填写学号/);
+  assert.match(preview.data.rows[3].message, /入学年份请填写/);
+  assert.match(preview.data.rows[4].message, /与入学年份一致/);
   assert.equal((await upload('/import', workbook))[0], 400);
   assert.equal(write.mock.callCount(), 0);
 });
