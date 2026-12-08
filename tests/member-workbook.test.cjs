@@ -50,6 +50,7 @@ test('download, fill, preview and confirm preserve text identifiers and update o
     assert.equal(sheet.getCell(1, i + 1).text, column.header);
     assert.equal(sheet.getCell(2, i + 1).text, column.instruction);
   });
+  assert.equal(sheet.getColumn(5).numFmt, '0');
   assert.equal(sheet.getColumn(6).numFmt, '@');
   assert.equal(sheet.getColumn(8).numFmt, '@');
   // A blank worksheet row must not change the row numbers shown to the operator.
@@ -66,6 +67,7 @@ test('download, fill, preview and confirm preserve text identifiers and update o
   const write = t.mock.method(User, 'bulkWrite', async operations => {
     const inserted = operations[0].insertOne.document;
     assert.equal(inserted.studentId, '00042');
+    assert.equal(inserted.grade, 2026);
     assert.equal(inserted.idCard, newProfile[7]);
     assert.equal(inserted.email, newProfile[8]);
     assert.equal(inserted.username, '00042');
@@ -77,6 +79,7 @@ test('download, fill, preview and confirm preserve text identifiers and update o
   const [status, preview] = await upload('/preview', workbook);
   assert.equal(status, 200);
   assert.equal(write.mock.callCount(), 0);
+  assert.deepEqual(preview.data.rows.map(row => row.grade), [2026, null]);
   assert.deepEqual(preview.data.rows.map(row => [row.rowNumber, row.status, row.studentId]),
     [[4, 'new', '00042'], [5, 'update', '00043']]);
   const [importStatus, result] = await upload('/import', workbook);
@@ -127,4 +130,23 @@ test('requires a manager for both template download and workbook submission', as
     assert.equal((await fetch(base + path, { method })).status, 401);
     assert.equal((await fetch(base + path, { method, headers: { Authorization: 'Bearer ' + token } })).status, 403);
   }
+});
+
+test('numeric grades and earlier template instructions work, while ambiguous year strings cannot be imported', async t => {
+  const workbook = await download();
+  const sheet = workbook.worksheets[0];
+  sheet.getCell('E2').value = '新增必填。例如 2026级。更新时可留空。';
+  sheet.getCell('J2').value = '选填。填写 4 位年份，与年级一致，用于核对年级。';
+  for (const [i, value] of [2026, ' 2026级 ', '2026/2027', '入学2026', 2026.5].entries()) {
+    const row = [...newProfile]; row[4] = value; row[5] = '00' + i; row[9] = '';
+    sheet.addRow(row);
+  }
+  mockUsers(t, []);
+  const [status, preview] = await upload('/preview', workbook);
+  assert.equal(status, 200);
+  assert.deepEqual(preview.data.rows.map(row => [row.status, row.grade]), [
+    ['new', 2026], ['new', 2026], ['error', null], ['error', null], ['error', null],
+  ]);
+  assert.match(preview.data.rows[2].message, /年级/);
+  assert.equal((await upload('/import', workbook))[0], 400);
 });

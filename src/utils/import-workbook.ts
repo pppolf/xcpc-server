@@ -11,6 +11,8 @@ export interface ImportColumn {
   instruction: string;
   width: number;
   textOnly?: boolean;
+  numberFormat?: string;
+  previousInstruction?: string;
 }
 
 export class ImportWorkbookError extends Error {}
@@ -36,7 +38,7 @@ export const uploadImportWorkbook: RequestHandler = (req, res, next) => {
 export async function createImportWorkbook(sheetName: string, columns: readonly ImportColumn[]): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(sheetName, { views: [{ state: 'frozen', ySplit: 2 }] });
-  sheet.columns = columns.map(column => ({ width: column.width, style: { numFmt: '@' } }));
+  sheet.columns = columns.map(column => ({ width: column.width, style: { numFmt: column.numberFormat ?? '@' } }));
   const header = sheet.addRow(columns.map(column => column.header));
   header.height = 26;
   header.eachCell(cell => {
@@ -110,8 +112,9 @@ export async function readImportWorkbook(buffer: Buffer, sheetName: string, colu
   if (!sheet) throw new ImportWorkbookError(`请使用包含“${sheetName}”工作表的模板`);
   const data: { rowNumber: number; cells: string[] }[] = [];
   for (const [index, column] of columns.entries()) {
+    const instruction = readCell(sheet.getCell(2, index + 1));
     if (readCell(sheet.getCell(1, index + 1)) !== column.header ||
-        readCell(sheet.getCell(2, index + 1)) !== column.instruction) {
+        (instruction !== column.instruction && instruction !== column.previousInstruction)) {
       throw new ImportWorkbookError(`第 ${index + 1} 列表头应为“${column.header}”，请保留模板前两行`);
     }
   }

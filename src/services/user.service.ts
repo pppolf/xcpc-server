@@ -1,5 +1,6 @@
 import User, { IUser } from '../models/user.model';
 import bcrypt from 'bcryptjs';
+import { InvalidMemberGradeError, parseMemberGrade, requireMemberGrade } from '../utils/member-grade';
 import { trackerUserId, TrackerError } from './association-tracker.service';
 import { getWebsitePractice } from './website-practice.service';
 import { practiceDateRange, practiceOrder } from '../utils/member-practice-query';
@@ -9,7 +10,7 @@ import { isSystemAccount } from './auth.service';
 interface UserQuery {
   realName?: string;
   college?: string;
-  grade?: string;
+  grade?: string | number;
   gender?: string;
   role?: string;
   status?: string;
@@ -36,13 +37,16 @@ const protectedMemberFields = new Set([
   'ojInfo', 'problemNumber', 'ojStats', 'websitePracticeCount', 'websitePracticePlatforms',
   'websitePracticeSyncedAt', 'websitePracticeStatus', '__proto__', 'constructor',
 ]);
-const memberFields = (input: Partial<IUser>): Partial<IUser> => {
-  return Object.fromEntries(Object.entries(input).filter(([key]) =>
+type MemberWrite = Omit<Partial<IUser>, 'grade'> & { grade?: unknown };
+const memberFields = (input: MemberWrite): Partial<IUser> => {
+  const fields = Object.fromEntries(Object.entries(input).filter(([key]) =>
     !protectedMemberFields.has(key) && !key.startsWith('$') && !key.includes('.'),
   ));
+  if (Object.prototype.hasOwnProperty.call(fields, 'grade')) fields.grade = requireMemberGrade(fields.grade);
+  return fields;
 };
 
-export const createUser = async (userData: IUser) => {
+export const createUser = async (userData: MemberWrite) => {
   const fields = memberFields(userData);
   // 1. 设置默认密码并加密
   const plainPassword = fields.password || '123456';
@@ -51,20 +55,29 @@ export const createUser = async (userData: IUser) => {
   return await User.create(fields);
 };
 
-export const batchCreateUsers = async (users: IUser[]) => {
+export const batchCreateUsers = async (users: MemberWrite[]) => {
   // 1. 预先加密默认密码 (所有导入用户初始密码相同，只需加密一次)
+  const profiles = users.map(memberFields);
+  const missing = profiles.filter(profile => profile.grade === undefined);
+  if (missing.length) {
+    const ids = missing.flatMap(profile => profile.studentId ? [profile.studentId] : []);
+    const existing = await User.find({ studentId: { $in: ids } }).select('studentId').lean();
+    const studentIds = new Set(existing.map(user => user.studentId));
+    if (missing.some(profile => !profile.studentId || !studentIds.has(profile.studentId))) {
+      throw new InvalidMemberGradeError('新增队员必须填写四位年级');
+    }
+  }
   const defaultHashedPassword = await hashPassword('123456');
-
-  const operations = users.map((user) => ({
+  const operations = profiles.map((user) => ({
     updateOne: {
       filter: { studentId: user.studentId },
       update: {
         $set: {
-          ...memberFields(user),
+          ...user,
           password: user.password ? bcrypt.hashSync(user.password, 10) : defaultHashedPassword,
         },
       },
-      upsert: true,
+      upsert: user.grade !== undefined,
     },
   }));
   return await User.bulkWrite(operations);
@@ -105,7 +118,17 @@ export const findAllUsers = async (query: UserQuery) => {
   const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (query.realName) matchStage.realName = { $regex: escapeRegex(query.realName), $options: 'i' };
   if (query.college) matchStage.college = { $regex: escapeRegex(query.college), $options: 'i' };
-  if (query.grade) matchStage.grade = { $regex: escapeRegex(query.grade), $options: 'i' };
+  if (query.grade !== undefined && query.grade !== '') {
+    const raw = typeof query.grade === 'number' ? String(query.grade) : query.grade;
+    const term = typeof raw === 'string' && /^([0-9]{1,4})(\s*级)?$/u.exec(raw.trim());
+    if (!term) throw new TrackerError('年级筛选请填写一至四位数字，如 2026', 400);
+    // MongoDB regex predicates on a Number schema path are cast as numbers.
+    // Convert in the query so partial searches also see pre-migration string records.
+    matchStage.$expr = { $regexMatch: {
+      input: { $convert: { input: '$grade', to: 'string', onError: '', onNull: '' } },
+      regex: term[1] + (term[2] ? '\\s*级?\\s*$' : ''),
+    } };
+  }
   if (query.account) {
     const pattern = { $regex: escapeRegex(query.account), $options: 'i' };
     matchStage.$or = [{ username: pattern }, { studentId: pattern }];
@@ -139,7 +162,7 @@ export const findAllUsers = async (query: UserQuery) => {
   const list = selected.flatMap(row => {
     const user = byProfileId.get(String(row._id));
     if (!user) return [];
-    return [{ ...user, ...practiceFields(trackerUserId(user), counts) }];
+    return [{ ...user, grade: parseMemberGrade(user.grade), ...practiceFields(trackerUserId(user), counts) }];
   });
   return { list, total: ranked.length, page, pageSize };
 };
@@ -148,8 +171,8 @@ export const findUserById = async (id: string) => {
   return await User.findById(id).select('-password');
 };
 
-export const updateUser = async (id: string, updateData: Partial<IUser>) => {
-  updateData = memberFields(updateData);
+export const updateUser = async (id: string, input: MemberWrite) => {
+  const updateData = memberFields(input);
   // 如果更新包含密码，需要重新加密
   if (updateData.password) {
     updateData.password = await hashPassword(updateData.password);
@@ -208,10 +231,14 @@ export const findActiveUsersForExport = async (query: PracticeQuery = {}) => {
   const range = practiceDateRange(query);
   const members = await User.find({ status: 'Active', role: { $ne: 'Teacher' } })
     .select('-password -__v -problemNumber -ojStats')
-    .sort({ trainingTeam: 1, grade: 1, studentId: 1 })
     .lean();
   const counts = await loadMemberPractice(members, range);
-  return members.map(member => ({ ...member, ...practiceFields(trackerUserId(member), counts) }));
+  const rows = members.map(member => ({
+    ...member, grade: parseMemberGrade(member.grade), ...practiceFields(trackerUserId(member), counts),
+  }));
+  // BSON sorts different types separately. Order by the normalized year across both storage formats.
+  return rows.sort((a, b) => (a.trainingTeam ?? '').localeCompare(b.trainingTeam ?? '')
+    || (a.grade ?? Infinity) - (b.grade ?? Infinity) || a.studentId.localeCompare(b.studentId));
 };
 
 export const deleteUser = async (studentId: string) => {

@@ -8,6 +8,7 @@ import path from 'path';
 import fs from 'fs';
 import * as authService from '../services/auth.service';
 import { TrackerError } from '../services/association-tracker.service';
+import { InvalidMemberGradeError } from '../utils/member-grade';
 import { presentUserRating } from '../services/external-rating.service';
 
 // 获取列表
@@ -80,6 +81,7 @@ export const batchImportUsers = async (req: Request, res: Response) => {
     const result = await userService.batchCreateUsers(req.body);
     success(res, result, '批量导入成功');
   } catch (error) {
+    if (error instanceof InvalidMemberGradeError) return fail(res, error.message, 400, 400);
     console.error(error);
     fail(res, '导入失败，请检查数据格式', 500, 500);
   }
@@ -96,6 +98,7 @@ export const updateUser = async (req: Request, res: Response) => {
     
     success(res, presentUserRating(updatedUser.toObject()), '更新成功');
   } catch (error) {
+    if (error instanceof InvalidMemberGradeError) return fail(res, error.message, 400, 400);
     fail(res, '更新失败', 500, 500);
   }
 };
@@ -178,7 +181,7 @@ export const getActiveUsersForExport = async (req: Request, res: Response) => {
       gender: user.gender || '',
       college: user.college || '',
       professional: user.professional || '',
-      grade: user.grade || '',
+      grade: user.grade,
       studentId: String(user.studentId || ''),
       phone: user.phone || '',
       idCard: user.idCard || '',

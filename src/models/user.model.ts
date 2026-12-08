@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { requireMemberGrade } from '../utils/member-grade';
 
 // 1. 定义接口 (Interface)
 export interface IUser extends Document {
@@ -8,7 +9,7 @@ export interface IUser extends Document {
   gender: string;
   college: string;
   professional: string;
-  grade: string;
+  grade: number;
   studentId: string;
   phone: string;
   idCard: string;
@@ -63,7 +64,7 @@ const UserSchema: Schema = new Schema(
     gender: { type: String, required: true },
     college: { type: String, required: true },
     professional: { type: String, required: true },
-    grade: { type: String, required: true },
+    grade: { type: Number, required: true, cast: requireMemberGrade },
     studentId: { type: String, required: true, unique: true },
     phone: { type: String, required: true },
     idCard: { type: String, required: true },

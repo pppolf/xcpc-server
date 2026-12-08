@@ -227,7 +227,7 @@ test('member creation, edits and batch imports leave website and VJudge settings
     for (const { updateOne } of operations) checkFields(updateOne.update.$set);
     return { modifiedCount: 2 };
   });
-  const member = { realName: user.realName, studentId: user.studentId, username: user.username };
+  const member = { realName: user.realName, studentId: user.studentId, username: user.username, grade: 2026 };
   const payload = {
     ...member, problemNumber: 12, ojStats: {}, websitePracticeCount: 12, rating: 9999, ratingInfo: { website: 9999 }, ojInfo: { cf: 'tampered', vjudge: 'tampered' }, 'ojInfo.cf': 'tampered',
     associationIdentity: { userId: '52' }, associationOjSyncedAt: '2026-11-16T00:00:00Z',

@@ -85,7 +85,7 @@ connectDB().then(async () => {
                 status: 'Active',
                 avatar: '',
                 // ... 你的默认字段 ...
-                gender: '男', college: '计算机学院', professional: '系统管理', grade: '2023级',
+                gender: '男', college: '计算机学院', professional: '系统管理', grade: 2023,
                 studentId: '000000', phone: '13800000000', idCard: '110101199001010001',
                 email: 'admin@xcpc.com', tsize: 'L', ojInfo: {}, problemNumber: 0, rating: 0, ojStats: {}
             });

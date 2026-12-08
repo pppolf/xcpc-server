@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { gradeMessage, parseMemberGrade } from '../utils/member-grade';
 import User from '../models/user.model';
 import { isSystemAccount } from './auth.service';
 import { ImportWorkbookError, readImportWorkbook } from '../utils/import-workbook';
@@ -10,12 +11,14 @@ export const memberColumns = [
   { key: 'gender', header: '性别', instruction: '新增必填。填写男或女。更新时留空保留原值。', width: 23 },
   { key: 'college', header: '学院', instruction: '新增必填。填写学院全称。更新时可留空。', width: 26 },
   { key: 'professional', header: '专业', instruction: '新增必填。填写专业名称。更新时可留空。', width: 26 },
-  { key: 'grade', header: '年级', instruction: '新增必填。例如 2026级。更新时可留空。', width: 23 },
+  { key: 'grade', header: '年级', instruction: '新增必填。填写四位整数，如 2026。更新时留空保留原值。',
+    previousInstruction: '新增必填。例如 2026级。更新时可留空。', width: 23, numberFormat: '0' },
   { key: 'studentId', header: '学号', instruction: '必填。按文本填写完整学号，保留前导零。相同学号更新已有队员。', width: 28, textOnly: true },
   { key: 'phone', header: '手机号', instruction: '新增必填。按文本填写联系号码。更新时可留空。', width: 25 },
   { key: 'idCard', header: '身份证号', instruction: '新增必填。按文本填写完整号码，末位 X 可大写。更新时可留空。', width: 30, textOnly: true },
   { key: 'email', header: '邮箱', instruction: '新增必填。填写完整邮箱地址。更新时可留空。', width: 29 },
-  { key: 'entryYear', header: '入学年份', instruction: '选填。填写 4 位年份，与年级一致，用于核对年级。', width: 24 },
+  { key: 'entryYear', header: '入学年份', instruction: '选填。可填四位年份或年月，如 2026 或 2026年9月，须与年级一致。',
+    previousInstruction: '选填。填写 4 位年份，与年级一致，用于核对年级。', width: 24 },
   { key: 'tsize', header: 'T恤尺寸', instruction: '选填。填写 S、M、L、XL、XXL、XXXL 或 XXXXL。新增留空默认 L，更新留空保留原值。', width: 34 },
 ] as const;
 
@@ -23,7 +26,7 @@ type MemberInput = Record<typeof memberColumns[number]['key'], string>;
 type MemberRow = { rowNumber: number; fields: MemberInput };
 type PreviewStatus = 'new' | 'update' | 'error';
 
-function validateRow({ fields }: MemberRow, isNew: boolean) {
+function validateRow({ fields }: MemberRow, isNew: boolean, grade: number | null) {
   const errors: string[] = [];
   for (const { key, header } of memberColumns) {
     const value = fields[key];
@@ -35,10 +38,11 @@ function validateRow({ fields }: MemberRow, isNew: boolean) {
   if (fields.gender && !['男', '女'].includes(fields.gender)) errors.push('性别应填写男或女');
   if (fields.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.email)) errors.push('邮箱格式有误');
   if (fields.tsize && !shirtSizes.includes(fields.tsize)) errors.push('T恤尺寸不在可选范围内');
+  if (fields.grade && grade === null) errors.push(gradeMessage);
   if (fields.entryYear) {
-    const year = /^(\d{4})(?:年(?:0?[1-9]|1[0-2])月)?$/.exec(fields.entryYear)?.[1];
+    const year = /^([1-9][0-9]{3})(?:年(?:0?[1-9]|1[0-2])月)?$/.exec(fields.entryYear)?.[1];
     if (!year) errors.push('入学年份请填写 4 位年份或年月（如 2026年9月）');
-    else if (fields.grade.match(/\d{4}/)?.[0] !== year) errors.push('请同时填写与入学年份一致的年级');
+    else if (grade !== Number(year)) errors.push('请同时填写与入学年份一致的年级');
   }
   return errors;
 }
@@ -58,9 +62,10 @@ export async function prepareMemberWorkbook(buffer: Buffer) {
   const byStudentId = new Map(existingUsers.map(user => [user.studentId, user]));
   const usernames = new Set(existingUsers.map(user => user.username));
   return rows.map(row => {
-    const { studentId, realName, grade, tsize } = row.fields;
+    const { studentId, realName, tsize } = row.fields;
+    const grade = parseMemberGrade(row.fields.grade);
     const existing = byStudentId.get(studentId);
-    const errors = validateRow(row, !existing);
+    const errors = validateRow(row, !existing, grade);
     if (studentId && counts.get(studentId)! > 1) errors.push('该学号在表中重复');
     if (existing?.role === 'Teacher' || isSystemAccount(existing?.username ?? studentId)) {
       errors.push('系统账号或教师账号不能通过此模板更新');
@@ -69,7 +74,7 @@ export async function prepareMemberWorkbook(buffer: Buffer) {
     }
     const status: PreviewStatus = errors.length ? 'error' : existing ? 'update' : 'new';
     return {
-      fields: row.fields,
+      fields: { ...row.fields, grade },
       existing,
       preview: { rowNumber: row.rowNumber, studentId, realName, grade, tsize, status, message: errors.join('；') },
     };
@@ -81,7 +86,8 @@ export async function saveMemberWorkbook(rows: Awaited<ReturnType<typeof prepare
   if (error) throw new ImportWorkbookError(`第 ${error.preview.rowNumber} 行：${error.preview.message}`);
   const defaultPassword = rows.some(row => !row.existing) ? await bcrypt.hash('123456', 10) : undefined;
   const operations = rows.map(({ fields, existing }) => {
-    const { entryYear, studentId, ...profile } = fields;
+    const { entryYear, studentId, grade, ...rest } = fields;
+    const profile = grade === null ? rest : { ...rest, grade };
     if (existing) {
       const changed = Object.fromEntries(Object.entries(profile).filter(([, value]) => value !== ''));
       return { updateOne: {
